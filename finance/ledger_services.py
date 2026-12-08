@@ -1,0 +1,98 @@
+from datetime import date as datetime_date, timedelta
+from django.db import transaction
+from django.db.models import Sum
+from decimal import Decimal
+from .models import CashLedger, DailyBilling, Purchase, Expense, BalanceAdjustment
+from staff.models import SalarySlip
+
+def get_previous_ledger_closing_balance(date_obj):
+    """
+    Finds the closing balance of the last ledger entry before date_obj.
+    Defaults to 0.00 if no entries exist.
+    """
+    prev_ledger = CashLedger.objects.filter(date__lt=date_obj).order_by('-date').first()
+    if prev_ledger:
+        return prev_ledger.closing_balance
+    return Decimal('0.00') # Base opening balance starts from zero
+
+@transaction.atomic
+def update_ledger_for_date(date_obj):
+    """
+    Recalculates totals and closing balance for a single date,
+    and returns the CashLedger object.
+    """
+    # 1. Billing Total
+    billing = DailyBilling.objects.filter(date=date_obj).first()
+    billing_total = billing.grand_total if billing else Decimal('0.00')
+
+    # 2. Purchases Total
+    purchases = Purchase.objects.filter(date=date_obj).aggregate(total=Sum('amount'))
+    purchase_total = purchases['total'] if purchases['total'] is not None else Decimal('0.00')
+
+    # 3. Expenses Total (exclude Salaries since they are tracked separately in SalarySlip payments)
+    expenses = Expense.objects.filter(date=date_obj).exclude(category__name='Salaries').aggregate(total=Sum('amount'))
+    expense_total = expenses['total'] if expenses['total'] is not None else Decimal('0.00')
+
+    # 4. Salary Total
+    # Salary slip payments have a payment_date DateTimeField.
+    # We aggregate based on the date portion of payment_date.
+    salaries = SalarySlip.objects.filter(
+        is_paid=True,
+        payment_date__date=date_obj
+    ).aggregate(total=Sum('net'))
+    salary_total = salaries['total'] if salaries['total'] is not None else Decimal('0.00')
+
+    # 5. Adjustments Total
+    adjustments = BalanceAdjustment.objects.filter(date=date_obj).aggregate(total=Sum('amount'))
+    adjustments_total = adjustments['total'] if adjustments['total'] is not None else Decimal('0.00')
+
+    # Get opening balance
+    opening_balance = get_previous_ledger_closing_balance(date_obj)
+
+    # Compute closing balance
+    closing_balance = opening_balance + billing_total - purchase_total - expense_total - salary_total + adjustments_total
+
+    # Update or create Ledger
+    ledger, created = CashLedger.objects.update_or_create(
+        date=date_obj,
+        defaults={
+            'opening_balance': opening_balance,
+            'billing_total': billing_total,
+            'purchase_total': purchase_total,
+            'expense_total': expense_total,
+            'salary_total': salary_total,
+            'adjustments_total': adjustments_total,
+            'closing_balance': closing_balance
+        }
+    )
+    return ledger
+
+@transaction.atomic
+def cascade_ledger_from(start_date_obj):
+    """
+    Sequentially recalculates CashLedger opening/closing balances for start_date_obj
+    and all subsequent ledger dates.
+    """
+    # Update the start date first
+    update_ledger_for_date(start_date_obj)
+
+    # Select all subsequent ledger dates that exist in the system
+    # We select dates from DailyBilling, Purchases, Expenses, SalarySlips, BalanceAdjustments, or CashLedger itself
+    subsequent_ledgers = CashLedger.objects.filter(date__gt=start_date_obj).order_by('date')
+    
+    for ledger in subsequent_ledgers:
+        # Re-fetch previous closing balance
+        prev_closing = get_previous_ledger_closing_balance(ledger.date)
+        
+        # Calculate new closing balance
+        new_closing = (prev_closing + 
+                       ledger.billing_total - 
+                       ledger.purchase_total - 
+                       ledger.expense_total - 
+                       ledger.salary_total + 
+                       ledger.adjustments_total)
+        
+        # Update ledger
+        ledger.opening_balance = prev_closing
+        ledger.closing_balance = new_closing
+        ledger.save()

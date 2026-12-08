@@ -1,0 +1,236 @@
+from datetime import date, timedelta
+from decimal import Decimal
+from django.contrib.auth import get_user_model
+from django.urls import reverse
+from rest_framework import status
+from rest_framework.test import APITestCase
+
+from users.models import CustomUser
+from finance.models import DailyBilling, Purchase, ExpenseCategory, Expense, CashLedger, BalanceAdjustment
+from finance.ledger_services import cascade_ledger_from
+
+User = get_user_model()
+
+class SFMSBackendTests(APITestCase):
+    def setUp(self):
+        # Create Users with different roles
+        self.owner = User.objects.create_user(
+            email="owner@sfms.com",
+            username="owner",
+            name="Owner User",
+            role="OWNER"
+        )
+        self.owner.set_password("owner123")
+        self.owner.save()
+
+        self.manager = User.objects.create_user(
+            email="manager@sfms.com",
+            username="manager",
+            name="Manager User",
+            role="MANAGER"
+        )
+        self.manager.set_password("manager123")
+        self.manager.save()
+
+        self.cashier = User.objects.create_user(
+            email="cashier@sfms.com",
+            username="cashier",
+            name="Cashier User",
+            role="STAFF"
+        )
+        self.cashier.set_password("cashier123")
+        self.cashier.save()
+
+        self.default_user = User.objects.create_user(
+            email="default@sfms.com",
+            username="default",
+            name="Default User",
+            role="DEFAULT"
+        )
+        self.default_user.set_password("default123")
+        self.default_user.save()
+
+        # Set up a category for expenses
+        self.category = ExpenseCategory.objects.create(name="Rent", is_fixed=True, fixed_amount=Decimal("1000.00"))
+
+    def test_jwt_login_custom_claims(self):
+        """
+        Verify that login returns token and custom user details.
+        """
+        url = reverse('token_obtain_pair')
+        data = {
+            "username": "owner",
+            "password": "owner123"
+        }
+        response = self.client.post(url, data, format='json')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn('access', response.data)
+        self.assertIn('refresh', response.data)
+        self.assertIn('user', response.data)
+        
+        user_data = response.data['user']
+        self.assertEqual(user_data['email'], "owner@sfms.com")
+        self.assertEqual(user_data['role'], "OWNER")
+        self.assertEqual(user_data['name'], "Owner User")
+
+    def test_billing_permissions_and_historic_dates(self):
+        """
+        Test that billing entries can be read/written by cashiers, but historic dates
+        can only be modified by Owner.
+        """
+        # Authenticate cashier
+        self.client.force_authenticate(user=self.cashier)
+
+        # Create billing for today (allowed for cashier)
+        today_str = date.today().isoformat()
+        url = reverse('billing-list')
+        data = {
+            "date": today_str,
+            "total_bills": 10,
+            "cash_amount": "150.00",
+            "gpay_amount": "250.00",
+            "note": "Today's sales"
+        }
+        response = self.client.post(url, data, format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        # Cashier can modify today's billing
+        detail_url = reverse('billing-detail', args=[today_str])
+        update_data = {
+            "total_bills": 12,
+            "cash_amount": "200.00",
+            "gpay_amount": "300.00"
+        }
+        response = self.client.patch(detail_url, update_data, format='json')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        # Create historical billing (e.g. yesterday) manually in DB
+        yesterday_str = (date.today() - timedelta(days=1)).isoformat()
+        billing_hist = DailyBilling.objects.create(
+            date=yesterday_str,
+            total_bills=5,
+            cash_amount=Decimal("100.00"),
+            gpay_amount=Decimal("150.00"),
+            created_by=self.owner
+        )
+
+        # Cashier tries to modify yesterday's billing (should be blocked)
+        hist_detail_url = reverse('billing-detail', args=[yesterday_str])
+        response = self.client.patch(hist_detail_url, {"total_bills": 8}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Owner tries to modify yesterday's billing (should be allowed)
+        self.client.force_authenticate(user=self.owner)
+        response = self.client.patch(hist_detail_url, {"total_bills": 8}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_ledger_cascading(self):
+        """
+        Verify that changing past transactions cascades opening/closing balances to future days.
+        """
+        self.client.force_authenticate(user=self.owner)
+
+        day_1 = date.today() - timedelta(days=2)
+        day_2 = date.today() - timedelta(days=1)
+        day_3 = date.today()
+
+        # Step 1: Create transaction on day 1
+        DailyBilling.objects.create(
+            date=day_1,
+            total_bills=10,
+            cash_amount=Decimal("1000.00"),
+            gpay_amount=Decimal("0.00"),
+            created_by=self.owner
+        )
+
+        # Check ledger of day 1: open = 0.00 (default), close = 1000.00
+        ledger_1 = CashLedger.objects.get(date=day_1)
+        self.assertEqual(ledger_1.opening_balance, Decimal("0.00"))
+        self.assertEqual(ledger_1.closing_balance, Decimal("1000.00"))
+
+        # Step 2: Create transaction on day 2
+        DailyBilling.objects.create(
+            date=day_2,
+            total_bills=5,
+            cash_amount=Decimal("500.00"),
+            gpay_amount=Decimal("0.00"),
+            created_by=self.owner
+        )
+
+        # Check ledger of day 2: open = 1000.00, close = 1500.00
+        ledger_2 = CashLedger.objects.get(date=day_2)
+        self.assertEqual(ledger_2.opening_balance, Decimal("1000.00"))
+        self.assertEqual(ledger_2.closing_balance, Decimal("1500.00"))
+
+        # Step 3: Create transaction on day 3
+        DailyBilling.objects.create(
+            date=day_3,
+            total_bills=2,
+            cash_amount=Decimal("200.00"),
+            gpay_amount=Decimal("0.00"),
+            created_by=self.owner
+        )
+
+        # Check ledger of day 3: open = 1500.00, close = 1700.00
+        ledger_3 = CashLedger.objects.get(date=day_3)
+        self.assertEqual(ledger_3.opening_balance, Decimal("1500.00"))
+        self.assertEqual(ledger_3.closing_balance, Decimal("1700.00"))
+
+        # Step 4: Update day 1 transaction by adding 1000 cash
+        b1 = DailyBilling.objects.get(date=day_1)
+        b1.cash_amount = Decimal("2000.00")
+        b1.save() # Triggers signal to cascade from day 1
+
+        # Check that closing balance of day 1, and both open/close balances of day 2 and day 3 are updated correctly
+        ledger_1.refresh_from_db()
+        ledger_2.refresh_from_db()
+        ledger_3.refresh_from_db()
+
+        self.assertEqual(ledger_1.opening_balance, Decimal("0.00"))
+        self.assertEqual(ledger_1.closing_balance, Decimal("2000.00"))
+
+        self.assertEqual(ledger_2.opening_balance, Decimal("2000.00"))
+        self.assertEqual(ledger_2.closing_balance, Decimal("2500.00"))
+
+        self.assertEqual(ledger_3.opening_balance, Decimal("2500.00"))
+        self.assertEqual(ledger_3.closing_balance, Decimal("2700.00"))
+
+
+class AdminDatePrimaryKeyTests(APITestCase):
+    def test_parse_localized_date(self):
+        from finance.admin import parse_localized_date
+        import datetime
+        
+        self.assertEqual(parse_localized_date("2026-05-15"), datetime.date(2026, 5, 15))
+        self.assertEqual(parse_localized_date("May 15, 2026"), datetime.date(2026, 5, 15))
+        self.assertEqual(parse_localized_date("May. 15, 2026"), datetime.date(2026, 5, 15))
+        self.assertEqual(parse_localized_date("“May 15, 2026”"), datetime.date(2026, 5, 15))
+        self.assertIsNone(parse_localized_date("not-a-date"))
+        self.assertIsNone(parse_localized_date(""))
+
+    def test_admin_mixin_cleaning(self):
+        from django.test import RequestFactory
+        from finance.admin import DatePrimaryKeyAdminMixin
+        from django.contrib.admin import ModelAdmin
+        from finance.models import CashLedger
+        from django.contrib.admin.sites import AdminSite
+        
+        class DummyAdmin(DatePrimaryKeyAdminMixin, ModelAdmin):
+            pass
+            
+        site = AdminSite()
+        dummy_admin = DummyAdmin(CashLedger, site)
+        
+        factory = RequestFactory()
+        # Create a POST request with localized dates in _selected_action
+        request = factory.post('/admin/finance/cashledger/', {
+            'action': 'delete_selected',
+            '_selected_action': ['May 15, 2026', '2026-06-11']
+        })
+        
+        # Clean request.POST using the mixin's internal method
+        dummy_admin._clean_action_checkbox_pks(request)
+        
+        # Verify the dates were converted to YYYY-MM-DD
+        self.assertEqual(request.POST.getlist('_selected_action'), ['2026-05-15', '2026-06-11'])
+

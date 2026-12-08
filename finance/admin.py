@@ -1,0 +1,96 @@
+from django.contrib import admin
+from datetime import datetime
+from .models import DailyBilling, Purchase, ExpenseCategory, Expense, CashLedger, BalanceAdjustment
+
+def parse_localized_date(date_str):
+    if not date_str:
+        return None
+    # Strip any special quotes
+    cleaned = date_str.replace('“', '').replace('”', '').replace('"', '').replace("'", "").strip()
+    
+    # Try ISO format first (YYYY-MM-DD)
+    try:
+        return datetime.strptime(cleaned, "%Y-%m-%d").date()
+    except ValueError:
+        pass
+        
+    # Try common formats that might appear in localized Django admin lists
+    # E.g. "May 15, 2026", "May 15, 2026", "May. 15, 2026", "15 May 2026"
+    formats = [
+        "%B %d, %Y",   # May 15, 2026
+        "%b %d, %Y",   # May 15, 2026 (abbreviated)
+        "%b. %d, %Y",  # May. 15, 2026
+        "%B %d %Y",
+        "%b %d %Y",
+        "%d %B %Y",
+        "%d %b %Y",
+        "%d-%m-%Y",
+        "%m/%d/%Y",
+    ]
+    for fmt in formats:
+        try:
+            return datetime.strptime(cleaned, fmt).date()
+        except ValueError:
+            continue
+            
+    return None
+
+class DatePrimaryKeyAdminMixin:
+    def _clean_action_checkbox_pks(self, request):
+        if request.method == 'POST' and '_selected_action' in request.POST:
+            pks = request.POST.getlist('_selected_action')
+            cleaned_pks = []
+            for pk in pks:
+                parsed = parse_localized_date(pk)
+                if parsed:
+                    cleaned_pks.append(parsed.strftime("%Y-%m-%d"))
+                else:
+                    cleaned_pks.append(pk)
+            # Replace the values in request.POST
+            post = request.POST.copy()
+            post.setlist('_selected_action', cleaned_pks)
+            request.POST = post
+
+    def changelist_view(self, request, extra_context=None):
+        self._clean_action_checkbox_pks(request)
+        return super().changelist_view(request, extra_context=extra_context)
+
+    def response_action(self, request, queryset):
+        self._clean_action_checkbox_pks(request)
+        return super().response_action(request, queryset)
+
+@admin.register(DailyBilling)
+class DailyBillingAdmin(DatePrimaryKeyAdminMixin, admin.ModelAdmin):
+    list_display = ('date', 'total_bills', 'cash_amount', 'gpay_amount', 'grand_total', 'created_by')
+    list_filter = ('date',)
+    search_fields = ('note',)
+
+@admin.register(Purchase)
+class PurchaseAdmin(admin.ModelAdmin):
+    list_display = ('date', 'type', 'supplier_name', 'purchased_from', 'amount', 'payment_mode', 'created_by')
+    list_filter = ('date', 'type', 'payment_mode')
+    search_fields = ('supplier_name', 'purchased_from', 'description')
+
+@admin.register(ExpenseCategory)
+class ExpenseCategoryAdmin(admin.ModelAdmin):
+    list_display = ('name', 'is_fixed', 'fixed_amount')
+    list_filter = ('is_fixed',)
+    search_fields = ('name',)
+
+@admin.register(Expense)
+class ExpenseAdmin(admin.ModelAdmin):
+    list_display = ('date', 'category', 'paid_to', 'amount', 'created_by')
+    list_filter = ('date', 'category')
+    search_fields = ('paid_to', 'description')
+
+@admin.register(CashLedger)
+class CashLedgerAdmin(DatePrimaryKeyAdminMixin, admin.ModelAdmin):
+    list_display = ('date', 'opening_balance', 'billing_total', 'purchase_total', 'expense_total', 'salary_total', 'adjustments_total', 'closing_balance')
+    list_filter = ('date',)
+    readonly_fields = ('date', 'opening_balance', 'billing_total', 'purchase_total', 'expense_total', 'salary_total', 'adjustments_total', 'closing_balance')
+
+@admin.register(BalanceAdjustment)
+class BalanceAdjustmentAdmin(admin.ModelAdmin):
+    list_display = ('date', 'amount', 'reason', 'created_by')
+    list_filter = ('date',)
+    search_fields = ('reason',)
