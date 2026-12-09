@@ -172,6 +172,7 @@ class VendorManagementTests(APITestCase):
                 "date": day_3.isoformat(),
                 "amount": "15000.00",
                 "payment_mode": "CASH",
+                "add_to_expense": True,
                 "notes": "Too much",
             },
             format='json',
@@ -186,6 +187,7 @@ class VendorManagementTests(APITestCase):
                 "date": (date.today() + timedelta(days=1)).isoformat(),
                 "amount": "1000.00",
                 "payment_mode": "CASH",
+                "add_to_expense": True,
             },
             format='json',
         )
@@ -199,6 +201,7 @@ class VendorManagementTests(APITestCase):
                 "date": day_3.isoformat(),
                 "amount": "6000.00",
                 "payment_mode": "CASH",
+                "add_to_expense": True,
                 "notes": "Weekly settlement",
             },
             format='json',
@@ -230,6 +233,8 @@ class VendorManagementTests(APITestCase):
         self.assertEqual(ledger_3.closing_balance, Decimal("14000.00"))
 
     def test_adhoc_shop_purchase_cash_vs_credit_ledger(self):
+        from finance.models import Expense
+
         self.client.force_authenticate(user=self.owner)
         today = date.today()
         DailyBilling.objects.create(
@@ -240,7 +245,7 @@ class VendorManagementTests(APITestCase):
             created_by=self.owner,
         )
 
-        # Ad-hoc Cash purchase -> deducts cash immediately
+        # Ad-hoc Cash purchase with add_to_expense=True -> adds Expense AND deducts CashLedger ONCE
         res_cash = self.client.post(
             reverse('purchase-list'),
             {
@@ -250,13 +255,32 @@ class VendorManagementTests(APITestCase):
                 "description": "Packing bags",
                 "amount": "500.00",
                 "payment_mode": "CASH",
+                "add_to_expense": True,
             },
             format='json',
         )
         self.assertEqual(res_cash.status_code, status.HTTP_201_CREATED)
         self.assertEqual(res_cash.data['payment_status'], 'PAID')
+        self.assertEqual(Expense.objects.filter(date=today, category__name='Purchases').count(), 1)
 
-        # Ad-hoc Credit purchase -> does NOT deduct cash
+        # Ad-hoc GPay purchase with add_to_expense=False -> CashLedger deducts, NO Expense created
+        res_gpay = self.client.post(
+            reverse('purchase-list'),
+            {
+                "date": today.isoformat(),
+                "type": "Shop",
+                "purchased_from": "Hardware Store",
+                "description": "Tape roll",
+                "amount": "200.00",
+                "payment_mode": "GPAY",
+                "add_to_expense": False,
+            },
+            format='json',
+        )
+        self.assertEqual(res_gpay.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Expense.objects.filter(date=today, category__name='Purchases').count(), 1)
+
+        # Ad-hoc Credit purchase -> does NOT deduct cash and does NOT add expense
         res_credit = self.client.post(
             reverse('purchase-list'),
             {
@@ -273,8 +297,17 @@ class VendorManagementTests(APITestCase):
         self.assertEqual(res_credit.data['payment_status'], 'CREDIT')
 
         ledger = CashLedger.objects.get(date=today)
-        self.assertEqual(ledger.purchase_total, Decimal("500.00"))
-        self.assertEqual(ledger.closing_balance, Decimal("4500.00"))
+        self.assertEqual(ledger.purchase_total, Decimal("700.00"))
+        self.assertEqual(ledger.expense_total, Decimal("0.00"))
+        self.assertEqual(ledger.closing_balance, Decimal("4300.00"))
+
+        # Deleting the cash purchase cascades its linked Expense and updates ledger
+        del_res = self.client.delete(reverse('purchase-detail', args=[res_cash.data['id']]))
+        self.assertEqual(del_res.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(Expense.objects.filter(date=today, category__name='Purchases').count(), 0)
+        ledger.refresh_from_db()
+        self.assertEqual(ledger.purchase_total, Decimal("200.00"))
+        self.assertEqual(ledger.closing_balance, Decimal("4800.00"))
 
     def test_vendor_field_validations(self):
         self.client.force_authenticate(user=self.owner)
@@ -372,7 +405,21 @@ class VendorManagementTests(APITestCase):
         self.assertEqual(ledger.purchase_total, Decimal("0.00"))
         self.assertEqual(ledger.closing_balance, Decimal("20000.00"))
 
-        # 2. BANK_TRANSFER vendor payment ₹3,000 -> CashLedger updated, NO daily Expense created
+        # 2. Omitting add_to_expense must fail validation (user must pick Yes or No)
+        res_missing = self.client.post(
+            reverse('vendor-payment-list'),
+            {
+                "vendor": str(vendor.id),
+                "date": today.isoformat(),
+                "amount": "1000.00",
+                "payment_mode": "CASH",
+            },
+            format='json',
+        )
+        self.assertEqual(res_missing.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('add_to_expense', res_missing.data)
+
+        # 3. add_to_expense=False (e.g. BANK_TRANSFER ₹3,000) -> CashLedger updated, NO daily Expense created
         res_bank = self.client.post(
             reverse('vendor-payment-list'),
             {
@@ -380,6 +427,7 @@ class VendorManagementTests(APITestCase):
                 "date": today.isoformat(),
                 "amount": "3000.00",
                 "payment_mode": "BANK_TRANSFER",
+                "add_to_expense": False,
                 "notes": "NEFT transfer",
             },
             format='json',
@@ -391,7 +439,7 @@ class VendorManagementTests(APITestCase):
         self.assertEqual(ledger.expense_total, Decimal("0.00"))
         self.assertEqual(ledger.closing_balance, Decimal("17000.00"))
 
-        # 3. CASH vendor payment ₹4,000 -> daily Expense created AND CashLedger updated ONCE (no double count)
+        # 4. add_to_expense=True (CASH ₹4,000) -> daily Expense created AND CashLedger updated ONCE (no double count)
         res_cash = self.client.post(
             reverse('vendor-payment-list'),
             {
@@ -399,6 +447,7 @@ class VendorManagementTests(APITestCase):
                 "date": today.isoformat(),
                 "amount": "4000.00",
                 "payment_mode": "CASH",
+                "add_to_expense": True,
                 "notes": "Drawer cash",
             },
             format='json',
@@ -415,7 +464,7 @@ class VendorManagementTests(APITestCase):
         self.assertEqual(ledger.expense_total, Decimal("0.00"))
         self.assertEqual(ledger.closing_balance, Decimal("13000.00"))
 
-        # 4. GPAY vendor payment ₹2,000 -> daily Expense created AND CashLedger updated ONCE
+        # 5. add_to_expense=True (GPAY ₹2,000) -> daily Expense created AND CashLedger updated ONCE
         res_gpay = self.client.post(
             reverse('vendor-payment-list'),
             {
@@ -423,6 +472,7 @@ class VendorManagementTests(APITestCase):
                 "date": today.isoformat(),
                 "amount": "2000.00",
                 "payment_mode": "GPAY",
+                "add_to_expense": True,
                 "notes": "UPI scan",
             },
             format='json',

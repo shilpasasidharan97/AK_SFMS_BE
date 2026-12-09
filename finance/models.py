@@ -51,6 +51,7 @@ class Purchase(models.Model):
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     amount_paid = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
     payment_mode = models.CharField(max_length=15, choices=PAYMENT_MODE_CHOICES, default='GPAY')
+    add_to_expense = models.BooleanField(default=False)
     note = models.TextField(blank=True)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='purchases')
     created_at = models.DateTimeField(auto_now_add=True)
@@ -90,6 +91,13 @@ class Expense(models.Model):
     category = models.ForeignKey(ExpenseCategory, on_delete=models.CASCADE, related_name='expenses')
     vendor_payment = models.OneToOneField(
         'parties.VendorPayment',
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='expense_entry',
+    )
+    purchase = models.OneToOneField(
+        'finance.Purchase',
         on_delete=models.CASCADE,
         null=True,
         blank=True,

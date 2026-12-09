@@ -36,10 +36,10 @@ def update_ledger_for_date(date_obj):
     )
     purchase_total = vendor_paid + adhoc_paid
 
-    # 3. Expenses Total (exclude Salaries & Vendor Payments since they are tracked in salary_total / purchase_total)
+    # 3. Expenses Total (exclude Salaries, Vendor Payments & Purchases since they are tracked in salary_total / purchase_total)
     expenses = (
         Expense.objects.filter(date=date_obj)
-        .exclude(category__name__in=['Salaries', 'Vendor Payments'])
+        .exclude(category__name__in=['Salaries', 'Vendor Payments', 'Purchases'])
         .aggregate(total=Sum('amount'))
     )
     expense_total = expenses['total'] if expenses['total'] is not None else Decimal('0.00')

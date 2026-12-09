@@ -9,9 +9,9 @@ from .models import VendorPayment
 
 @receiver(post_save, sender=VendorPayment)
 def vendor_payment_saved(sender, instance, **kwargs):
-    # Only non-bank vendor payments (CASH / GPAY) are logged as daily Expenses.
-    # BANK_TRANSFER payouts go to CashLedger only (not daily Expenses).
-    if instance.payment_mode != 'BANK_TRANSFER':
+    # Add to daily Expenses only when explicitly chosen (add_to_expense=True).
+    # All VendorPayments always update CashLedger (with 'Vendor Payments' excluded from expense_total to prevent double-counting).
+    if instance.add_to_expense:
         category, _ = ExpenseCategory.objects.get_or_create(
             name='Vendor Payments',
             defaults={'is_fixed': False, 'is_system': True, 'show_in_quick_expense': False},
@@ -34,7 +34,7 @@ def vendor_payment_saved(sender, instance, **kwargs):
             },
         )
     else:
-        # If an existing payment was edited to BANK_TRANSFER, remove any previously linked daily Expense
+        # Remove any linked Expense if add_to_expense is False
         Expense.objects.filter(vendor_payment=instance).delete()
 
     cascade_ledger_from(instance.date)
