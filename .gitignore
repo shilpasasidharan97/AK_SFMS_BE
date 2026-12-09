@@ -41,6 +41,10 @@ env/
 # Local environment configuration
 .env
 
+# Uploaded media & collected static files
+media/
+staticfiles/
+
 # Local database
 db.sqlite3
 db.sqlite3-journal

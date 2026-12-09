@@ -1,12 +1,12 @@
 import os
 from decimal import Decimal
+from django.conf import settings
 from django.utils import timezone
 from rest_framework import serializers
 from .models import DailyBilling, DailyBillingAuditLog, Purchase, ExpenseCategory, Expense, CashLedger, BalanceAdjustment, AuditLog
 from .billing_services import compute_billing_day_summary
 from users.serializers import UserSerializer
 
-MAX_RECEIPT_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
 ALLOWED_RECEIPT_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.pdf'}
 
 
@@ -371,8 +371,9 @@ class ExpenseSerializer(serializers.ModelSerializer):
     def validate_receipt(self, value):
         if not value:
             return value
-        if value.size > MAX_RECEIPT_SIZE_BYTES:
-            raise serializers.ValidationError("Receipt file size must be 5 MB or less.")
+        max_mb = getattr(settings, 'MAX_RECEIPT_UPLOAD_MB', 5)
+        if value.size > max_mb * 1024 * 1024:
+            raise serializers.ValidationError(f"Receipt file size must be {max_mb} MB or less.")
         ext = os.path.splitext(getattr(value, 'name', '') or '')[1].lower()
         if ext not in ALLOWED_RECEIPT_EXTENSIONS:
             raise serializers.ValidationError("Only JPG, PNG, WEBP, or PDF receipt files are allowed.")
