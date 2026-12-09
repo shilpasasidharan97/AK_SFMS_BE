@@ -364,6 +364,143 @@ class SFMSBackendTests(APITestCase):
         self.assertEqual(del_owner.status_code, status.HTTP_204_NO_CONTENT)
         self.assertEqual(DailyBillingAuditLog.objects.filter(billing_date=today, action='DELETED').count(), 1)
 
+    def test_dashboard_summary_endpoint_role_aggregates(self):
+        from defaults.models import VendorType, Designation
+        from parties.models import Customer, CustomerSale, CustomerPayment, Vendor, VendorPayment
+        from staff.models import StaffProfile, SalarySlip
+        from notes.models import NoticeNote
+
+        today = date.today()
+        # 1. Seed Billing + Expense
+        DailyBilling.objects.create(
+            date=today,
+            total_bills=25,
+            grand_total=Decimal("12000.00"),
+            gpay_amount=Decimal("4000.00"),
+            cash_amount=Decimal("8000.00"),
+            created_by=self.owner,
+        )
+        Expense.objects.create(
+            date=today,
+            category=self.category,
+            paid_to="Landlord",
+            amount=Decimal("1500.00"),
+            created_by=self.owner,
+        )
+
+        # 2. Seed Customer with ₹2,500 credit due (₹3,000 sale - ₹500 paid)
+        cust = Customer.objects.create(name="Kiran", phone="9847000222")
+        CustomerSale.objects.create(
+            customer=cust,
+            date=today,
+            description="Bulk groceries",
+            total_amount=Decimal("3000.00"),
+            amount_paid=Decimal("500.00"),
+            payment_mode="CASH",
+            created_by=self.owner,
+        )
+        CustomerPayment.objects.create(
+            customer=cust,
+            date=today,
+            amount=Decimal("500.00"),
+            payment_mode="CASH",
+            include_in_ledger=False,
+            created_by=self.owner,
+        )
+
+        # 3. Seed Vendor with ₹4,000 payable due (₹6,000 purchase - ₹2,000 paid)
+        vt, _ = VendorType.objects.get_or_create(name="Supplier")
+        vendor = Vendor.objects.create(name="Metro Supply", phone="9847000333", vendor_type=vt)
+        Purchase.objects.create(
+            date=today,
+            type="Supplier",
+            vendor=vendor,
+            supplier_name=vendor.name,
+            description="Stock lot",
+            amount=Decimal("6000.00"),
+            amount_paid=Decimal("2000.00"),
+            payment_mode="CASH",
+            created_by=self.owner,
+        )
+        VendorPayment.objects.create(
+            vendor=vendor,
+            date=today,
+            amount=Decimal("2000.00"),
+            payment_mode="CASH",
+            add_to_expense=False,
+            created_by=self.owner,
+        )
+
+        # 4. Seed unpaid Staff Salary Slip ₹3,500 (visible in Owner total_amount_to_pay, hidden from Manager)
+        desig, _ = Designation.objects.get_or_create(name="Helper", defaults={"default_role": "STAFF"})
+        st = StaffProfile.objects.create(
+            name="Arjun",
+            phone="9847000444",
+            designation=desig,
+            join_date=today,
+            hourly_rate=Decimal("100.00"),
+        )
+        SalarySlip.objects.create(
+            staff=st,
+            month="2026-12",
+            working_days=31,
+            present_days=Decimal("5.0"),
+            hourly_rate_snapshot=Decimal("100.00"),
+            total_hours=Decimal("60.00"),
+            gross=Decimal("6000.00"),
+            net=Decimal("6000.00"),
+            amount_paid=Decimal("2500.00"),
+            is_paid=False,
+        )
+
+        # 5. Seed Pinned Note
+        NoticeNote.objects.create(
+            date=today,
+            title="Check stock",
+            body="Reorder milk",
+            is_pinned=True,
+            assigned_to="Owner",
+            created_by=self.owner,
+        )
+
+        url = reverse('dashboard-summary')
+
+        # Owner gets full summary including pending salaries (4000 + 3500 = 7500) and chart_data
+        self.client.force_authenticate(user=self.owner)
+        res_owner = self.client.get(url, {'date': today.isoformat()})
+        self.assertEqual(res_owner.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_owner.data['daily_revenue'], '12000.00')
+        self.assertEqual(res_owner.data['bills_count'], 25)
+        self.assertEqual(res_owner.data['daily_expense'], '1500.00')
+        self.assertEqual(res_owner.data['total_customer_credit'], '2500.00')
+        self.assertEqual(res_owner.data['due_customers_count'], 1)
+        self.assertEqual(res_owner.data['vendor_and_purchase_payable'], '4000.00')
+        self.assertEqual(res_owner.data['pending_salaries_total'], '3500.00')
+        self.assertEqual(res_owner.data['total_amount_to_pay'], '7500.00')
+        self.assertEqual(len(res_owner.data['pinned_notes']), 1)
+        self.assertIn('chart_data', res_owner.data)
+
+        # Manager gets customer credit & vendor payable only (no pending salaries, no chart_data)
+        self.client.force_authenticate(user=self.manager)
+        res_mgr = self.client.get(url, {'date': today.isoformat()})
+        self.assertEqual(res_mgr.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_mgr.data['total_customer_credit'], '2500.00')
+        self.assertEqual(res_mgr.data['total_amount_to_pay'], '4000.00')
+        self.assertEqual(res_mgr.data['pending_salaries_total'], '0.00')
+        self.assertNotIn('chart_data', res_mgr.data)
+
+        # Staff gets today's billing & expense summary only
+        self.client.force_authenticate(user=self.cashier)
+        res_staff = self.client.get(url, {'date': today.isoformat()})
+        self.assertEqual(res_staff.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_staff.data['daily_revenue'], '12000.00')
+        self.assertNotIn('total_customer_credit', res_staff.data)
+
+        # Default user is blocked
+        self.client.force_authenticate(user=self.default_user)
+        res_def = self.client.get(url)
+        self.assertEqual(res_def.status_code, status.HTTP_403_FORBIDDEN)
+
 
 class AdminDatePrimaryKeyTests(APITestCase):
     def test_parse_localized_date(self):

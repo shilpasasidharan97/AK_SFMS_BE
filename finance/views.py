@@ -1,10 +1,14 @@
 from datetime import date, datetime
 from decimal import Decimal
 from django.db import transaction
-from rest_framework import viewsets, status, response, decorators
+from django.db.models import Sum
+from rest_framework import viewsets, status, response, decorators, views
 from rest_framework.permissions import IsAuthenticated
 from users.permissions import IsOwner, IsManager, IsStaff
-from parties.models import VendorPayment
+from parties.models import VendorPayment, CustomerSale, CustomerPayment
+from staff.models import SalarySlip
+from notes.models import NoticeNote
+from notes.serializers import NoticeNoteSerializer
 from .models import DailyBilling, DailyBillingAuditLog, Purchase, ExpenseCategory, Expense, CashLedger, BalanceAdjustment
 from .billing_services import compute_billing_day_summary
 from .serializers import (
@@ -283,3 +287,149 @@ class BalanceAdjustmentViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(created_by=self.request.user)
+
+
+class DashboardSummaryView(views.APIView):
+    """
+    Server-side PostgreSQL-aggregated dashboard summary endpoint.
+    Returns role-scoped live metrics for OWNER, MANAGER, and STAFF.
+    """
+    permission_classes = [IsStaff]
+
+    def get(self, request):
+        date_str = request.query_params.get('date')
+        if date_str:
+            try:
+                target_date = datetime.strptime(date_str, '%Y-%m-%d').date()
+            except ValueError:
+                return response.Response(
+                    {"detail": "Invalid date format. Use YYYY-MM-DD."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        else:
+            target_date = date.today()
+
+        role = request.user.role
+
+        # 1. Today's Billing (all operational roles)
+        today_billing = DailyBilling.objects.filter(date=target_date).first()
+        daily_revenue = today_billing.grand_total if today_billing else Decimal('0.00')
+        bills_count = today_billing.total_bills if today_billing else 0
+
+        # 2. Today's Expenses (all operational roles)
+        today_exp_qs = Expense.objects.filter(date=target_date)
+        daily_expense = today_exp_qs.aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
+        daily_expense_count = today_exp_qs.count()
+
+        payload = {
+            'date': target_date.isoformat(),
+            'daily_revenue': f"{daily_revenue:.2f}",
+            'bills_count': bills_count,
+            'has_today_billing': today_billing is not None,
+            'daily_expense': f"{daily_expense:.2f}",
+            'daily_expense_count': daily_expense_count,
+        }
+
+        if role in ('OWNER', 'MANAGER'):
+            # 3. Customer Credit Due (2 separate aggregate queries — immune to JOIN inflation)
+            sale_totals = dict(
+                CustomerSale.objects.values('customer_id')
+                .annotate(t=Sum('total_amount'))
+                .values_list('customer_id', 't')
+            )
+            pay_totals = dict(
+                CustomerPayment.objects.values('customer_id')
+                .annotate(t=Sum('amount'))
+                .values_list('customer_id', 't')
+            )
+            total_customer_credit = Decimal('0.00')
+            due_customers_count = 0
+            for cid, sold in sale_totals.items():
+                rem = (sold or Decimal('0.00')) - (pay_totals.get(cid) or Decimal('0.00'))
+                if rem > Decimal('0.00'):
+                    total_customer_credit += rem
+                    due_customers_count += 1
+
+            # 4. Vendor & Ad-hoc Credit Purchase Payables (2 separate aggregate queries)
+            vendor_pur_totals = dict(
+                Purchase.objects.filter(vendor__isnull=False)
+                .values('vendor_id')
+                .annotate(t=Sum('amount'))
+                .values_list('vendor_id', 't')
+            )
+            vendor_pay_totals = dict(
+                VendorPayment.objects.values('vendor_id')
+                .annotate(t=Sum('amount'))
+                .values_list('vendor_id', 't')
+            )
+            vendor_payable_total = Decimal('0.00')
+            due_vendors_count = 0
+            for vid, purchased in vendor_pur_totals.items():
+                rem = (purchased or Decimal('0.00')) - (vendor_pay_totals.get(vid) or Decimal('0.00'))
+                if rem > Decimal('0.00'):
+                    vendor_payable_total += rem
+                    due_vendors_count += 1
+
+            adhoc_credit_qs = Purchase.objects.filter(vendor__isnull=True, payment_mode='CREDIT')
+            adhoc_credit_total = Decimal('0.00')
+            pending_adhoc_count = 0
+            for p in adhoc_credit_qs:
+                rem = p.remaining_amount
+                if rem > Decimal('0.00'):
+                    adhoc_credit_total += rem
+                    pending_adhoc_count += 1
+
+            vendor_and_purchase_payable = vendor_payable_total + adhoc_credit_total
+            pending_vendor_count = due_vendors_count + pending_adhoc_count
+
+            # 5. Pending Staff Salaries (Owner only)
+            pending_salaries_total = Decimal('0.00')
+            if role == 'OWNER':
+                for slip in SalarySlip.objects.filter(is_paid=False):
+                    rem = slip.remaining_amount
+                    if rem > Decimal('0.00'):
+                        pending_salaries_total += rem
+
+            total_amount_to_pay = vendor_and_purchase_payable + pending_salaries_total
+
+            # 6. Pinned Notes & Total Notes
+            pinned_qs = NoticeNote.objects.filter(is_pinned=True).order_by('-date', '-created_at')
+            pinned_notes = NoticeNoteSerializer(pinned_qs, many=True).data
+            total_notes_count = NoticeNote.objects.count()
+
+            payload.update({
+                'total_customer_credit': f"{total_customer_credit:.2f}",
+                'due_customers_count': due_customers_count,
+                'vendor_and_purchase_payable': f"{vendor_and_purchase_payable:.2f}",
+                'pending_vendor_count': pending_vendor_count,
+                'pending_salaries_total': f"{pending_salaries_total:.2f}",
+                'total_amount_to_pay': f"{total_amount_to_pay:.2f}",
+                'pinned_notes': pinned_notes,
+                'total_notes_count': total_notes_count,
+            })
+
+        if role == 'OWNER':
+            # 7. 7-Day Financial Performance Chart (most recent 7 ledger entries chronologically)
+            recent_ledgers = list(
+                CashLedger.objects.filter(date__lte=target_date).order_by('-date')[:7]
+            )
+            recent_ledgers.reverse()
+            chart_data = [
+                {
+                    'date': item.date.isoformat(),
+                    'name': item.date.strftime('%m/%d'),
+                    'Revenue': float(
+                        (item.billing_total or Decimal('0.00'))
+                        + (item.customer_receipts_total or Decimal('0.00'))
+                    ),
+                    'Expenses': float(
+                        (item.expense_total or Decimal('0.00'))
+                        + (item.purchase_total or Decimal('0.00'))
+                        + (item.salary_total or Decimal('0.00'))
+                    ),
+                }
+                for item in recent_ledgers
+            ]
+            payload['chart_data'] = chart_data
+
+        return response.Response(payload, status=status.HTTP_200_OK)
