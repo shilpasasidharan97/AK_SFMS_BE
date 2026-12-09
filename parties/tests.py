@@ -7,7 +7,7 @@ from rest_framework.test import APITestCase
 
 from defaults.models import VendorType
 from finance.models import Purchase, CashLedger, DailyBilling
-from parties.models import Vendor, VendorPayment
+from parties.models import Vendor, VendorPayment, Customer, CustomerSale, CustomerPayment
 
 User = get_user_model()
 
@@ -494,3 +494,219 @@ class VendorManagementTests(APITestCase):
         ledger.refresh_from_db()
         self.assertEqual(ledger.purchase_total, Decimal("5000.00"))
         self.assertEqual(ledger.closing_balance, Decimal("15000.00"))
+
+
+class CustomerManagementTests(APITestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            email="cust_owner@sfms.com",
+            username="cust_owner",
+            name="Owner",
+            role="OWNER",
+        )
+        self.owner.set_password("owner123")
+        self.owner.save()
+
+        self.manager = User.objects.create_user(
+            email="cust_manager@sfms.com",
+            username="cust_manager",
+            name="Manager",
+            role="MANAGER",
+        )
+        self.manager.set_password("manager123")
+        self.manager.save()
+
+        self.staff = User.objects.create_user(
+            email="cust_staff@sfms.com",
+            username="cust_staff",
+            name="Staff",
+            role="STAFF",
+        )
+        self.staff.set_password("staff123")
+        self.staff.save()
+
+    def test_customer_crud_rbac_and_validations(self):
+        # Staff cannot access customers
+        self.client.force_authenticate(user=self.staff)
+        res_staff = self.client.get(reverse('customer-list'))
+        self.assertEqual(res_staff.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Manager can create & list customers
+        self.client.force_authenticate(user=self.manager)
+        bad_phone = self.client.post(
+            reverse('customer-list'),
+            {"name": "Anil Kumar", "phone": "12345"},
+            format='json',
+        )
+        self.assertEqual(bad_phone.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('phone', bad_phone.data)
+
+        bad_name = self.client.post(
+            reverse('customer-list'),
+            {"name": "123", "phone": "9847123456"},
+            format='json',
+        )
+        self.assertEqual(bad_name.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('name', bad_name.data)
+
+        create_res = self.client.post(
+            reverse('customer-list'),
+            {"name": "  Anil Kumar  ", "phone": "+91 98471-23456", "address": "MG Road"},
+            format='json',
+        )
+        self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(create_res.data['name'], "Anil Kumar")
+        self.assertEqual(create_res.data['phone'], "9847123456")
+        self.assertEqual(create_res.data['remaining_balance'], "0.00")
+        customer_id = create_res.data['id']
+
+        # Duplicate phone blocked
+        dup_res = self.client.post(
+            reverse('customer-list'),
+            {"name": "Other Customer", "phone": "9847123456"},
+            format='json',
+        )
+        self.assertEqual(dup_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Manager cannot edit customer
+        patch_mgr = self.client.patch(
+            reverse('customer-detail', args=[customer_id]),
+            {"name": "Anil K."},
+            format='json',
+        )
+        self.assertEqual(patch_mgr.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Owner can edit customer
+        self.client.force_authenticate(user=self.owner)
+        patch_owner = self.client.patch(
+            reverse('customer-detail', args=[customer_id]),
+            {"name": "Anil K."},
+            format='json',
+        )
+        self.assertEqual(patch_owner.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_owner.data['name'], "Anil K.")
+
+    def test_customer_sales_payments_and_cash_ledger_integration(self):
+        self.client.force_authenticate(user=self.owner)
+        customer = Customer.objects.create(name="Ramesh Nair", phone="9895112233")
+
+        day_1 = date.today() - timedelta(days=2)
+        day_2 = date.today() - timedelta(days=1)
+        day_3 = date.today()
+
+        # Seed Day 1 billing ₹10,000
+        DailyBilling.objects.create(
+            date=day_1,
+            total_bills=10,
+            cash_amount=Decimal("10000.00"),
+            gpay_amount=Decimal("0.00"),
+            created_by=self.owner,
+        )
+
+        # 1. Day 1: Full Credit Sale ₹3,000 -> customer owes ₹3,000, CashLedger unchanged
+        sale1_res = self.client.post(
+            reverse('customer-sale-list'),
+            {
+                "customer": str(customer.id),
+                "date": day_1.isoformat(),
+                "description": "Monthly rice & oil",
+                "total_amount": "3000.00",
+                "payment_mode": "CREDIT",
+                "initial_paid_amount": "0.00",
+            },
+            format='json',
+        )
+        self.assertEqual(sale1_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(sale1_res.data['payment_status'], 'CREDIT')
+        self.assertEqual(sale1_res.data['remaining_amount'], '3000.00')
+        ledger_1 = CashLedger.objects.get(date=day_1)
+        self.assertEqual(ledger_1.customer_receipts_total, Decimal("0.00"))
+        self.assertEqual(ledger_1.closing_balance, Decimal("10000.00"))
+
+        # 2. Day 2: Partial Paid Sale ₹2,000 (₹500 paid upfront, include_in_ledger=False to avoid DailyBilling double-count)
+        sale2_res = self.client.post(
+            reverse('customer-sale-list'),
+            {
+                "customer": str(customer.id),
+                "date": day_2.isoformat(),
+                "description": "Groceries pack",
+                "total_amount": "2000.00",
+                "payment_mode": "CASH",
+                "initial_paid_amount": "500.00",
+                "include_in_ledger": False,
+            },
+            format='json',
+        )
+        self.assertEqual(sale2_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(sale2_res.data['payment_status'], 'PARTIAL')
+        self.assertEqual(sale2_res.data['amount_paid'], '500.00')
+        self.assertEqual(sale2_res.data['remaining_amount'], '1500.00')
+
+        ledger_2 = CashLedger.objects.get(date=day_2)
+        self.assertEqual(ledger_2.customer_receipts_total, Decimal("0.00"))
+        self.assertEqual(ledger_2.closing_balance, Decimal("10000.00"))
+
+        customer.refresh_from_db()
+        self.assertEqual(customer.total_purchased, Decimal("5000.00"))
+        self.assertEqual(customer.total_paid, Decimal("500.00"))
+        self.assertEqual(customer.remaining_balance, Decimal("4500.00"))
+
+        # 3. Overpayment guard (> ₹4,500) -> 400
+        overpay = self.client.post(
+            reverse('customer-payment-list'),
+            {
+                "customer": str(customer.id),
+                "date": day_3.isoformat(),
+                "amount": "5000.00",
+                "payment_mode": "CASH",
+            },
+            format='json',
+        )
+        self.assertEqual(overpay.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 4. Future date blocked -> 400
+        future_pay = self.client.post(
+            reverse('customer-payment-list'),
+            {
+                "customer": str(customer.id),
+                "date": (date.today() + timedelta(days=1)).isoformat(),
+                "amount": "500.00",
+                "payment_mode": "GPAY",
+            },
+            format='json',
+        )
+        self.assertEqual(future_pay.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 5. Day 3: Later credit recovery ₹2,500 (GPAY, include_in_ledger=True default) -> adds to CashLedger!
+        pay_res = self.client.post(
+            reverse('customer-payment-list'),
+            {
+                "customer": str(customer.id),
+                "date": day_3.isoformat(),
+                "amount": "2500.00",
+                "payment_mode": "GPAY",
+                "notes": "Weekly settlement",
+            },
+            format='json',
+        )
+        self.assertEqual(pay_res.status_code, status.HTTP_201_CREATED)
+        ledger_3 = CashLedger.objects.get(date=day_3)
+        self.assertEqual(ledger_3.customer_receipts_total, Decimal("2500.00"))
+        self.assertEqual(ledger_3.closing_balance, Decimal("12500.00"))
+
+        customer.refresh_from_db()
+        self.assertEqual(customer.total_paid, Decimal("3000.00"))
+        self.assertEqual(customer.remaining_balance, Decimal("2000.00"))
+
+        # 6. Deleting customer with history returns 400
+        del_cust = self.client.delete(reverse('customer-detail', args=[customer.id]))
+        self.assertEqual(del_cust.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 7. Deleting payment updates customer balance and CashLedger cleanly
+        del_pay = self.client.delete(reverse('customer-payment-detail', args=[pay_res.data['id']]))
+        self.assertEqual(del_pay.status_code, status.HTTP_204_NO_CONTENT)
+        ledger_3.refresh_from_db()
+        self.assertEqual(ledger_3.customer_receipts_total, Decimal("0.00"))
+        self.assertEqual(ledger_3.closing_balance, Decimal("10000.00"))
+        customer.refresh_from_db()
+        self.assertEqual(customer.remaining_balance, Decimal("4500.00"))

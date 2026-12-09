@@ -120,6 +120,7 @@ class CashLedger(models.Model):
     date = models.DateField(primary_key=True, db_index=True)
     opening_balance = models.DecimalField(max_digits=15, decimal_places=2, default=0.00)
     billing_total = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    customer_receipts_total = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     purchase_total = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     expense_total = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     salary_total = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
