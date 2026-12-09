@@ -1,4 +1,5 @@
 import uuid
+from decimal import Decimal
 from django.db import models
 from django.conf import settings
 
@@ -30,25 +31,39 @@ class Purchase(models.Model):
     PAYMENT_MODE_CHOICES = (
         ('CASH', 'Cash'),
         ('GPAY', 'GPay/UPI'),
+        ('BANK_TRANSFER', 'Bank Payout'),
         ('CREDIT', 'Credit'),
     )
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     date = models.DateField(db_index=True)
     type = models.CharField(max_length=15, choices=TYPE_CHOICES, default='Supplier')
+    vendor = models.ForeignKey(
+        'parties.Vendor',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='purchases'
+    )
     supplier_name = models.CharField(max_length=200, blank=True)
     purchased_from = models.CharField(max_length=200, blank=True)
     description = models.TextField()
     amount = models.DecimalField(max_digits=12, decimal_places=2)
+    amount_paid = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
     payment_mode = models.CharField(max_length=15, choices=PAYMENT_MODE_CHOICES, default='GPAY')
     note = models.TextField(blank=True)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='purchases')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    @property
+    def remaining_amount(self):
+        rem = Decimal(str(self.amount or 0)) - Decimal(str(self.amount_paid or 0))
+        return max(Decimal('0.00'), rem)
+
     def __str__(self):
-        vendor = self.supplier_name if self.type == 'Supplier' else self.purchased_from
-        return f"Purchase {self.date} ({self.type}) - {vendor}: ₹{self.amount}"
+        vendor_label = self.vendor.name if self.vendor_id else (self.supplier_name if self.type == 'Supplier' else self.purchased_from)
+        return f"Purchase {self.date} ({self.type}) - {vendor_label}: ₹{self.amount}"
 
 
 class ExpenseCategory(models.Model):
@@ -73,6 +88,13 @@ class Expense(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     date = models.DateField(db_index=True)
     category = models.ForeignKey(ExpenseCategory, on_delete=models.CASCADE, related_name='expenses')
+    vendor_payment = models.OneToOneField(
+        'parties.VendorPayment',
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='expense_entry',
+    )
     paid_to = models.CharField(max_length=200)
     description = models.TextField(blank=True)
     amount = models.DecimalField(max_digits=12, decimal_places=2)

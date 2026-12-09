@@ -4,6 +4,7 @@ from django.db.models import Sum
 from decimal import Decimal
 from .models import CashLedger, DailyBilling, Purchase, Expense, BalanceAdjustment
 from staff.models import SalaryPayment, AdvanceLoan
+from parties.models import VendorPayment
 
 def get_previous_ledger_closing_balance(date_obj):
     """
@@ -25,12 +26,22 @@ def update_ledger_for_date(date_obj):
     billing = DailyBilling.objects.filter(date=date_obj).first()
     billing_total = billing.grand_total if billing else Decimal('0.00')
 
-    # 2. Purchases Total
-    purchases = Purchase.objects.filter(date=date_obj).aggregate(total=Sum('amount'))
-    purchase_total = purchases['total'] if purchases['total'] is not None else Decimal('0.00')
+    # 2. Purchases Outflow Total (actual cash/digital payouts: vendor payments + non-credit ad-hoc purchases)
+    vendor_paid = VendorPayment.objects.filter(date=date_obj).aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
+    adhoc_paid = (
+        Purchase.objects.filter(date=date_obj, vendor__isnull=True)
+        .exclude(payment_mode='CREDIT')
+        .aggregate(total=Sum('amount'))['total']
+        or Decimal('0.00')
+    )
+    purchase_total = vendor_paid + adhoc_paid
 
-    # 3. Expenses Total (exclude Salaries since they are tracked separately in SalarySlip payments)
-    expenses = Expense.objects.filter(date=date_obj).exclude(category__name='Salaries').aggregate(total=Sum('amount'))
+    # 3. Expenses Total (exclude Salaries & Vendor Payments since they are tracked in salary_total / purchase_total)
+    expenses = (
+        Expense.objects.filter(date=date_obj)
+        .exclude(category__name__in=['Salaries', 'Vendor Payments'])
+        .aggregate(total=Sum('amount'))
+    )
     expense_total = expenses['total'] if expenses['total'] is not None else Decimal('0.00')
 
     # 4. Salary & Advance Payouts Total (both CASH and BANK_TRANSFER installments tracked in CashLedger)

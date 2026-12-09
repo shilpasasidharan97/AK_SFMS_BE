@@ -39,6 +39,7 @@ INSTALLED_APPS = [
     'defaults.apps.DefaultsConfig',
     'users.apps.UsersConfig',
     'finance.apps.FinanceConfig',
+    'parties.apps.PartiesConfig',
     'staff.apps.StaffConfig',
     'notes.apps.NotesConfig',
 ]
