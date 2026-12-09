@@ -33,3 +33,18 @@ class DefaultExpenseCategory(ExpenseCategory):
         proxy = True
         verbose_name = 'Expense Category'
         verbose_name_plural = 'Expense Categories'
+
+
+class VendorType(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=100, unique=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['name']
+        verbose_name = 'Vendor Type'
+        verbose_name_plural = 'Vendor Types'
+
+    def __str__(self):
+        return self.name

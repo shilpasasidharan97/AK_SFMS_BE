@@ -1,7 +1,10 @@
 from datetime import date
+from decimal import Decimal
+from django.db import transaction
 from rest_framework import viewsets, status, response, decorators
 from rest_framework.permissions import IsAuthenticated
 from users.permissions import IsOwner, IsManager, IsStaff
+from parties.models import VendorPayment
 from .models import DailyBilling, Purchase, ExpenseCategory, Expense, CashLedger, BalanceAdjustment
 from .serializers import (
     DailyBillingSerializer, PurchaseSerializer, ExpenseCategorySerializer,
@@ -34,7 +37,7 @@ class DailyBillingViewSet(viewsets.ModelViewSet):
 
 
 class PurchaseViewSet(viewsets.ModelViewSet):
-    queryset = Purchase.objects.all().order_by('-date')
+    queryset = Purchase.objects.select_related('vendor', 'created_by').all().order_by('-date', '-created_at')
     serializer_class = PurchaseSerializer
 
     def get_permissions(self):
@@ -43,8 +46,55 @@ class PurchaseViewSet(viewsets.ModelViewSet):
         # Only Owner can update/delete
         return [IsOwner()]
 
+    def get_queryset(self):
+        qs = super().get_queryset()
+        vendor_id = self.request.query_params.get('vendor')
+        if vendor_id:
+            qs = qs.filter(vendor_id=vendor_id)
+        return qs
+
+    @transaction.atomic
     def perform_create(self, serializer):
-        serializer.save(created_by=self.request.user)
+        initial_paid = serializer.validated_data.pop('initial_paid_amount', None)
+        vendor = serializer.validated_data.get('vendor')
+        amount = Decimal(str(serializer.validated_data['amount']))
+        payment_mode = serializer.validated_data.get('payment_mode', 'GPAY')
+        supplier_name = serializer.validated_data.get('supplier_name', '')
+
+        if vendor:
+            if not supplier_name:
+                supplier_name = vendor.name
+
+            if initial_paid is not None:
+                paid_now = Decimal(str(initial_paid))
+            elif payment_mode == 'CREDIT':
+                paid_now = Decimal('0.00')
+            else:
+                paid_now = amount
+
+            stored_mode = 'CREDIT' if paid_now == Decimal('0.00') else payment_mode
+            purchase = serializer.save(
+                created_by=self.request.user,
+                supplier_name=supplier_name,
+                amount_paid=paid_now,
+                payment_mode=stored_mode,
+            )
+            if paid_now > Decimal('0.00'):
+                VendorPayment.objects.create(
+                    vendor=vendor,
+                    purchase=purchase,
+                    date=purchase.date,
+                    amount=paid_now,
+                    payment_mode=stored_mode,
+                    notes=purchase.note or f"Upfront payment for {purchase.description}",
+                    created_by=self.request.user,
+                )
+        else:
+            paid_now = Decimal('0.00') if payment_mode == 'CREDIT' else amount
+            serializer.save(
+                created_by=self.request.user,
+                amount_paid=paid_now,
+            )
 
 
 class ExpenseCategoryViewSet(viewsets.ModelViewSet):
@@ -79,6 +129,15 @@ class ExpenseViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(created_by=self.request.user)
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        if instance.vendor_payment_id:
+            return response.Response(
+                {"detail": "This expense is linked to a Vendor Payment. Delete the payment from the Vendor's ledger instead."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().destroy(request, *args, **kwargs)
 
 
 class CashLedgerViewSet(viewsets.ReadOnlyModelViewSet):

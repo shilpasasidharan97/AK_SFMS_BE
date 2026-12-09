@@ -1,7 +1,20 @@
+import re
+from datetime import date
 from decimal import Decimal
 from rest_framework import serializers
 from defaults.models import Designation
 from .models import StaffProfile, AttendanceRecord, AdvanceLoan, SalarySlip, SalaryPayment
+
+PHONE_REGEX = re.compile(r'^[6-9]\d{9}$')
+
+
+def normalize_indian_phone(raw_value):
+    cleaned = re.sub(r'[\s\-()+]+', '', str(raw_value or ''))
+    if len(cleaned) == 12 and cleaned.startswith('91'):
+        cleaned = cleaned[2:]
+    elif len(cleaned) == 11 and cleaned.startswith('0'):
+        cleaned = cleaned[1:]
+    return cleaned
 
 
 class StaffProfileSerializer(serializers.ModelSerializer):
@@ -21,9 +34,33 @@ class StaffProfileSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['id', 'designation_id', 'user', 'user_username', 'created_at', 'updated_at']
 
+    def validate_name(self, value):
+        cleaned = (value or '').strip()
+        if len(cleaned) < 2:
+            raise serializers.ValidationError("Staff name must be at least 2 characters.")
+        if not re.search(r'[A-Za-z]', cleaned):
+            raise serializers.ValidationError("Staff name must include letters.")
+        return cleaned
+
+    def validate_phone(self, value):
+        cleaned = normalize_indian_phone(value)
+        if not PHONE_REGEX.match(cleaned):
+            raise serializers.ValidationError("Enter a valid 10-digit mobile number starting with 6–9.")
+        qs = StaffProfile.objects.filter(phone=cleaned)
+        if self.instance is not None:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError("A staff member with this phone number already exists.")
+        return cleaned
+
+    def validate_join_date(self, value):
+        if value > date.today():
+            raise serializers.ValidationError("Join date cannot be in the future.")
+        return value
+
     def validate_hourly_rate(self, value):
-        if value < Decimal('0.00'):
-            raise serializers.ValidationError("Hourly rate cannot be negative.")
+        if value <= Decimal('0.00'):
+            raise serializers.ValidationError("Hourly rate must be greater than 0.")
         return value
 
     def validate(self, attrs):

@@ -67,9 +67,9 @@ class DailyBillingAdmin(DatePrimaryKeyAdminMixin, admin.ModelAdmin):
 
 @admin.register(Purchase)
 class PurchaseAdmin(admin.ModelAdmin):
-    list_display = ('date', 'type', 'supplier_name', 'purchased_from', 'amount', 'payment_mode', 'created_by')
-    list_filter = ('date', 'type', 'payment_mode')
-    search_fields = ('supplier_name', 'purchased_from', 'description')
+    list_display = ('date', 'type', 'vendor', 'supplier_name', 'purchased_from', 'amount', 'amount_paid', 'payment_mode', 'created_by')
+    list_filter = ('date', 'type', 'payment_mode', 'vendor')
+    search_fields = ('vendor__name', 'supplier_name', 'purchased_from', 'description')
 
 # ExpenseCategory is registered under 'System Defaults & Config' (defaults.admin.DefaultExpenseCategoryAdmin)
 
