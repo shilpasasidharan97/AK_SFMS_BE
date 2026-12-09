@@ -1,6 +1,9 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
-from .views import StaffProfileViewSet, AttendanceRecordViewSet, AdvanceLoanViewSet, SalarySlipViewSet
+from .views import (
+    StaffProfileViewSet, AttendanceRecordViewSet,
+    AdvanceLoanViewSet, SalarySlipViewSet
+)
 
 router = DefaultRouter()
 router.register(r'staff', StaffProfileViewSet, basename='staff')

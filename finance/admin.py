@@ -71,11 +71,7 @@ class PurchaseAdmin(admin.ModelAdmin):
     list_filter = ('date', 'type', 'payment_mode')
     search_fields = ('supplier_name', 'purchased_from', 'description')
 
-@admin.register(ExpenseCategory)
-class ExpenseCategoryAdmin(admin.ModelAdmin):
-    list_display = ('name', 'is_fixed', 'fixed_amount')
-    list_filter = ('is_fixed',)
-    search_fields = ('name',)
+# ExpenseCategory is registered under 'System Defaults & Config' (defaults.admin.DefaultExpenseCategoryAdmin)
 
 @admin.register(Expense)
 class ExpenseAdmin(admin.ModelAdmin):
