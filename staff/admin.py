@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import StaffProfile, AttendanceRecord, AdvanceLoan, SalarySlip
+from .models import StaffProfile, AttendanceRecord, AdvanceLoan, SalarySlip, SalaryPayment
 
 # Designation is registered under 'System Defaults & Config' (defaults.admin.DesignationAdmin)
 
@@ -17,12 +17,18 @@ class AttendanceRecordAdmin(admin.ModelAdmin):
 
 @admin.register(AdvanceLoan)
 class AdvanceLoanAdmin(admin.ModelAdmin):
-    list_display = ('date', 'staff', 'amount', 'monthly_deduction', 'total_repaid', 'remaining_balance', 'is_deducted')
-    list_filter = ('date', 'is_deducted')
+    list_display = ('date', 'staff', 'amount', 'payment_mode', 'monthly_deduction', 'total_repaid', 'remaining_balance', 'is_deducted')
+    list_filter = ('date', 'payment_mode', 'is_deducted')
     search_fields = ('staff__name', 'reason')
 
 @admin.register(SalarySlip)
 class SalarySlipAdmin(admin.ModelAdmin):
-    list_display = ('month', 'staff', 'hourly_rate_snapshot', 'total_hours', 'gross', 'advance_deduction', 'other_deduction', 'net', 'is_paid', 'payment_date', 'payment_mode')
+    list_display = ('month', 'staff', 'hourly_rate_snapshot', 'total_hours', 'gross', 'net', 'amount_paid', 'is_paid', 'payment_date', 'payment_mode')
     list_filter = ('month', 'is_paid', 'payment_mode')
     search_fields = ('staff__name',)
+
+@admin.register(SalaryPayment)
+class SalaryPaymentAdmin(admin.ModelAdmin):
+    list_display = ('salary_slip', 'amount', 'payment_mode', 'payment_date', 'created_by')
+    list_filter = ('payment_mode', 'payment_date')
+    search_fields = ('salary_slip__staff__name', 'notes')

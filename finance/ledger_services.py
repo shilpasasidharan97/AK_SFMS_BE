@@ -3,7 +3,7 @@ from django.db import transaction
 from django.db.models import Sum
 from decimal import Decimal
 from .models import CashLedger, DailyBilling, Purchase, Expense, BalanceAdjustment
-from staff.models import SalarySlip
+from staff.models import SalaryPayment, AdvanceLoan
 
 def get_previous_ledger_closing_balance(date_obj):
     """
@@ -33,14 +33,16 @@ def update_ledger_for_date(date_obj):
     expenses = Expense.objects.filter(date=date_obj).exclude(category__name='Salaries').aggregate(total=Sum('amount'))
     expense_total = expenses['total'] if expenses['total'] is not None else Decimal('0.00')
 
-    # 4. Salary Total
-    # Salary slip payments have a payment_date DateTimeField.
-    # We aggregate based on the date portion of payment_date.
-    salaries = SalarySlip.objects.filter(
-        is_paid=True,
+    # 4. Salary & Advance Payouts Total (both CASH and BANK_TRANSFER installments tracked in CashLedger)
+    salaries = SalaryPayment.objects.filter(
         payment_date__date=date_obj
-    ).aggregate(total=Sum('net'))
-    salary_total = salaries['total'] if salaries['total'] is not None else Decimal('0.00')
+    ).aggregate(total=Sum('amount'))
+    salary_payments_total = salaries['total'] if salaries['total'] is not None else Decimal('0.00')
+
+    advances = AdvanceLoan.objects.filter(date=date_obj).aggregate(total=Sum('amount'))
+    advances_total = advances['total'] if advances['total'] is not None else Decimal('0.00')
+
+    salary_total = salary_payments_total + advances_total
 
     # 5. Adjustments Total
     adjustments = BalanceAdjustment.objects.filter(date=date_obj).aggregate(total=Sum('amount'))

@@ -2,6 +2,7 @@ import uuid
 from decimal import Decimal
 from django.db import models
 from django.conf import settings
+from django.utils import timezone
 from defaults.models import Designation
 
 
@@ -67,10 +68,16 @@ class AttendanceRecord(models.Model):
 
 
 class AdvanceLoan(models.Model):
+    PAYMENT_MODE_CHOICES = (
+        ('CASH', 'Cash Drawer'),
+        ('BANK_TRANSFER', 'Bank Payout'),
+    )
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     date = models.DateField(db_index=True)
     staff = models.ForeignKey(StaffProfile, on_delete=models.CASCADE, related_name='loans')
     amount = models.DecimalField(max_digits=12, decimal_places=2)
+    payment_mode = models.CharField(max_length=20, choices=PAYMENT_MODE_CHOICES, default='CASH')
     reason = models.TextField(blank=True)
     monthly_deduction = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     total_repaid = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
@@ -81,8 +88,8 @@ class AdvanceLoan(models.Model):
 
     def save(self, *args, **kwargs):
         if self.amount is not None and self.total_repaid is not None:
-            self.remaining_balance = self.amount - self.total_repaid
-            self.is_deducted = self.remaining_balance <= 0
+            self.remaining_balance = Decimal(str(self.amount)) - Decimal(str(self.total_repaid))
+            self.is_deducted = self.remaining_balance <= Decimal('0.00')
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -101,6 +108,7 @@ class SalarySlip(models.Model):
     advance_deduction = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     other_deduction = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     net = models.DecimalField(max_digits=12, decimal_places=2)
+    amount_paid = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
     is_paid = models.BooleanField(default=False)
     payment_date = models.DateTimeField(null=True, blank=True)
     payment_mode = models.CharField(max_length=20, blank=True)
@@ -109,6 +117,35 @@ class SalarySlip(models.Model):
     class Meta:
         unique_together = ('staff', 'month')
 
+    @property
+    def remaining_amount(self):
+        rem = Decimal(str(self.net or 0)) - Decimal(str(self.amount_paid or 0))
+        return max(Decimal('0.00'), rem)
+
     def __str__(self):
-        status = "Paid" if self.is_paid else "Pending"
-        return f"{self.month} - {self.staff.name}: {self.total_hours}h @ ₹{self.hourly_rate_snapshot}/hr -> Net ₹{self.net} ({status})"
+        status = "Paid" if self.is_paid else ("Partial" if self.amount_paid > 0 else "Pending")
+        return f"{self.month} - {self.staff.name}: {self.total_hours}h @ ₹{self.hourly_rate_snapshot}/hr -> Net ₹{self.net} (Paid ₹{self.amount_paid}, {status})"
+
+
+class SalaryPayment(models.Model):
+    PAYMENT_MODE_CHOICES = (
+        ('CASH', 'Cash Drawer'),
+        ('BANK_TRANSFER', 'Bank Payout'),
+    )
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    salary_slip = models.ForeignKey(SalarySlip, on_delete=models.CASCADE, related_name='payments')
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    payment_date = models.DateTimeField(default=timezone.now, db_index=True)
+    payment_mode = models.CharField(max_length=20, choices=PAYMENT_MODE_CHOICES)
+    notes = models.TextField(blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='salary_payments'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['payment_date']
+
+    def __str__(self):
+        return f"{self.salary_slip.month} - {self.salary_slip.staff.name}: ₹{self.amount} ({self.payment_mode})"

@@ -1,11 +1,12 @@
 from datetime import datetime, date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from django.db import transaction
+from django.db.models import Q, Sum
 from django.utils import timezone
 from rest_framework import viewsets, status, response, decorators, permissions
 from rest_framework.permissions import IsAuthenticated
 from users.permissions import IsOwner, IsManager, IsStaff
-from .models import StaffProfile, AttendanceRecord, AdvanceLoan, SalarySlip
+from .models import StaffProfile, AttendanceRecord, AdvanceLoan, SalarySlip, SalaryPayment
 from .serializers import (
     StaffProfileSerializer, AttendanceRecordSerializer,
     AdvanceLoanSerializer, SalarySlipSerializer
@@ -136,6 +137,12 @@ class AttendanceRecordViewSet(viewsets.ModelViewSet):
         except ValueError:
             return response.Response(
                 {"detail": "Invalid dateStr format. Use YYYY-MM-DD."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if date_obj > date.today():
+            return response.Response(
+                {"detail": "Cannot record attendance for future dates."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
@@ -350,34 +357,31 @@ class AdvanceLoanViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         with transaction.atomic():
-            # Save the advance loan
+            # Save the advance loan (signal automatically updates CashLedger for all payment modes)
             advance = serializer.save()
-            
-            # Retrieve the staff profile to log as expense automatically
-            staff = advance.staff
-            
-            # Import finance models here to avoid circular imports
-            from finance.models import Expense, ExpenseCategory
-            
-            # Get or create 'Salaries' category
-            category, _ = ExpenseCategory.objects.get_or_create(
-                name='Salaries',
-                defaults={'is_fixed': False}
-            )
-            
-            # Create a finance Expense record to register the outflow
-            Expense.objects.create(
-                date=advance.date,
-                category=category,
-                paid_to=staff.name,
-                description=f"Salary advance disbursement: {advance.reason or 'No reason provided'}",
-                amount=advance.amount,
-                created_by=self.request.user
-            )
+
+            # Only log as a daily Expense when paid via CASH; BANK_TRANSFER goes to CashLedger only
+            if advance.payment_mode == 'CASH':
+                staff = advance.staff
+                from finance.models import Expense, ExpenseCategory
+
+                category, _ = ExpenseCategory.objects.get_or_create(
+                    name='Salaries',
+                    defaults={'is_fixed': False, 'is_system': True, 'show_in_quick_expense': False}
+                )
+
+                Expense.objects.create(
+                    date=advance.date,
+                    category=category,
+                    paid_to=staff.name,
+                    description=f"Salary advance disbursement: {advance.reason or 'No reason provided'}",
+                    amount=advance.amount,
+                    created_by=self.request.user
+                )
 
 
 class SalarySlipViewSet(viewsets.ModelViewSet):
-    queryset = SalarySlip.objects.all().order_by('-month')
+    queryset = SalarySlip.objects.prefetch_related('payments').all().order_by('-month')
     serializer_class = SalarySlipSerializer
     
     def get_permissions(self):
@@ -387,12 +391,13 @@ class SalarySlipViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
+        qs = SalarySlip.objects.prefetch_related('payments')
         if user.role == 'STAFF':
             staff_profile = getattr(user, 'staff_profile', None)
             if staff_profile:
-                return SalarySlip.objects.filter(staff=staff_profile).order_by('-month')
+                return qs.filter(staff=staff_profile).order_by('-month')
             return SalarySlip.objects.none()
-        return SalarySlip.objects.all().order_by('-month')
+        return qs.all().order_by('-month')
 
     @decorators.action(detail=False, methods=['post'], url_path='generate')
     def generate_salaries(self, request):
@@ -423,9 +428,11 @@ class SalarySlipViewSet(viewsets.ModelViewSet):
         
         with transaction.atomic():
             for staff in active_staff:
-                # Check if there is already a PAID salary slip for this month
-                existing_paid = SalarySlip.objects.filter(staff=staff, month=month_str, is_paid=True).exists()
-                if existing_paid:
+                # Skip staff whose slip is already fully OR partially paid so payouts are never overwritten
+                existing_started = SalarySlip.objects.filter(
+                    staff=staff, month=month_str
+                ).filter(Q(is_paid=True) | Q(amount_paid__gt=Decimal('0.00'))).exists()
+                if existing_started:
                     continue
                 
                 # Fetch ONLY admin-approved attendance records for this month.
@@ -442,6 +449,11 @@ class SalarySlipViewSet(viewsets.ModelViewSet):
                     if a.status not in ('ABSENT', 'LEAVE'):
                         total_hours += Decimal(str(a.hours_worked or 0))
                 total_hours = total_hours.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+
+                # Do not generate empty 0-hour unpaid slips when no approved hours exist
+                if total_hours <= Decimal('0.00'):
+                    SalarySlip.objects.filter(staff=staff, month=month_str, is_paid=False).delete()
+                    continue
 
                 # Equivalent full days for reference display
                 full_day_hrs = staff.full_day_hours if staff.full_day_hours > 0 else Decimal('12.00')
@@ -493,57 +505,108 @@ class SalarySlipViewSet(viewsets.ModelViewSet):
     @decorators.action(detail=True, methods=['post'], url_path='disburse')
     def disburse(self, request, pk=None):
         salary_slip = self.get_object()
-        if salary_slip.is_paid:
+        remaining = salary_slip.remaining_amount
+        if salary_slip.is_paid or remaining <= Decimal('0.00'):
             return response.Response(
-                {"detail": "Salary is already disbursed/paid."},
+                {"detail": "Salary is already fully paid."},
                 status=status.HTTP_400_BAD_REQUEST
             )
-            
-        payment_mode = request.data.get('payment_mode', 'CASH')
+
+        payment_mode = request.data.get('payment_mode', '')
+        if payment_mode not in ('CASH', 'BANK_TRANSFER'):
+            return response.Response(
+                {"detail": "Valid payment_mode ('CASH' or 'BANK_TRANSFER') is required."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
         notes = request.data.get('notes', '')
-        manual_override_net = request.data.get('net')
-        
+        raw_amount = request.data.get('amount')
+        if raw_amount is None or raw_amount == '':
+            raw_amount = request.data.get('net')
+
+        if raw_amount is None or raw_amount == '':
+            pay_amount = remaining
+        else:
+            try:
+                pay_amount = Decimal(str(raw_amount)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+            except (InvalidOperation, ValueError):
+                return response.Response(
+                    {"detail": "Invalid payout amount."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+        if pay_amount <= Decimal('0.00'):
+            return response.Response(
+                {"detail": "Payout amount must be greater than 0."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if pay_amount > remaining:
+            return response.Response(
+                {"detail": f"Payout amount (₹{pay_amount}) cannot exceed remaining balance (₹{remaining})."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
         with transaction.atomic():
-            if manual_override_net is not None and manual_override_net != '':
-                try:
-                    salary_slip.net = Decimal(str(manual_override_net)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-                except (InvalidOperation, ValueError):
-                    return response.Response(
-                        {"detail": "Invalid net payout amount."},
-                        status=status.HTTP_400_BAD_REQUEST
-                    )
-                
-            salary_slip.payment_mode = payment_mode
-            salary_slip.notes = notes
-            salary_slip.payment_date = timezone.now()
-            salary_slip.is_paid = True
+            now = timezone.now()
+
+            # 1. Create SalaryPayment installment (signal automatically updates CashLedger for this date)
+            SalaryPayment.objects.create(
+                salary_slip=salary_slip,
+                amount=pay_amount,
+                payment_date=now,
+                payment_mode=payment_mode,
+                notes=notes,
+                created_by=self.request.user
+            )
+
+            # 2. Recompute slip totals, payment mode summary, and settled status
+            total_paid = salary_slip.payments.aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
+            modes = set(salary_slip.payments.values_list('payment_mode', flat=True))
+            if len(modes) > 1:
+                summary_mode = 'MIXED'
+            elif len(modes) == 1:
+                summary_mode = next(iter(modes))
+            else:
+                summary_mode = payment_mode
+
+            became_fully_paid = (not salary_slip.is_paid) and (total_paid >= salary_slip.net)
+
+            salary_slip.amount_paid = total_paid
+            salary_slip.payment_mode = summary_mode
+            salary_slip.payment_date = now
+            if notes:
+                salary_slip.notes = notes
+            salary_slip.is_paid = total_paid >= salary_slip.net
             salary_slip.save()
-            
-            # Repay advance balance if deduction was applied
-            if salary_slip.advance_deduction > 0:
+
+            # 3. Repay advance deduction once when the slip becomes fully settled
+            if became_fully_paid and salary_slip.advance_deduction > 0:
                 active_advance = AdvanceLoan.objects.filter(
                     staff=salary_slip.staff,
                     is_deducted=False
                 ).order_by('date').first()
                 if active_advance:
                     active_advance.total_repaid += salary_slip.advance_deduction
-                    active_advance.save() # save() auto-updates remaining_balance and is_deducted
-            
-            # Log as Expense in finance
-            from finance.models import Expense, ExpenseCategory
-            category, _ = ExpenseCategory.objects.get_or_create(
-                name='Salaries',
-                defaults={'is_fixed': False}
-            )
-            
-            Expense.objects.create(
-                date=salary_slip.payment_date.date(),
-                category=category,
-                paid_to=salary_slip.staff.name,
-                description=f"Disbursed Salary for {salary_slip.month}. {notes}",
-                amount=salary_slip.net,
-                created_by=self.request.user
-            )
-            
+                    active_advance.save()
+
+            # 4. Log as daily Expense ONLY when paid via CASH; BANK_TRANSFER goes to CashLedger only
+            if payment_mode == 'CASH':
+                from finance.models import Expense, ExpenseCategory
+                category, _ = ExpenseCategory.objects.get_or_create(
+                    name='Salaries',
+                    defaults={'is_fixed': False, 'is_system': True, 'show_in_quick_expense': False}
+                )
+                label = "Partial Salary" if not salary_slip.is_paid else "Disbursed Salary"
+                Expense.objects.create(
+                    date=now.date(),
+                    category=category,
+                    paid_to=salary_slip.staff.name,
+                    description=f"{label} for {salary_slip.month}. {notes}".strip(),
+                    amount=pay_amount,
+                    created_by=self.request.user
+                )
+
+        salary_slip.refresh_from_db()
         serializer = self.get_serializer(salary_slip)
         return response.Response(serializer.data, status=status.HTTP_200_OK)

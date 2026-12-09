@@ -1,7 +1,7 @@
 from decimal import Decimal
 from rest_framework import serializers
 from defaults.models import Designation
-from .models import StaffProfile, AttendanceRecord, AdvanceLoan, SalarySlip
+from .models import StaffProfile, AttendanceRecord, AdvanceLoan, SalarySlip, SalaryPayment
 
 
 class StaffProfileSerializer(serializers.ModelSerializer):
@@ -64,14 +64,24 @@ class AdvanceLoanSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = AdvanceLoan
-        fields = ['id', 'staff_id', 'given_on', 'amount', 'reason', 'monthly_deduction', 'total_repaid', 'remaining_balance', 'is_deducted']
+        fields = ['id', 'staff_id', 'given_on', 'amount', 'payment_mode', 'reason', 'monthly_deduction', 'total_repaid', 'remaining_balance', 'is_deducted']
         read_only_fields = ['id', 'total_repaid', 'remaining_balance', 'is_deducted']
+
+
+class SalaryPaymentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = SalaryPayment
+        fields = ['id', 'amount', 'payment_date', 'payment_mode', 'notes']
+        read_only_fields = ['id', 'payment_date']
 
 
 class SalarySlipSerializer(serializers.ModelSerializer):
     staff_id = serializers.PrimaryKeyRelatedField(queryset=StaffProfile.objects.all(), source='staff')
     paid_on = serializers.DateTimeField(source='payment_date', required=False, allow_null=True)
     mode = serializers.CharField(source='payment_mode', required=False, allow_blank=True)
+    remaining_amount = serializers.SerializerMethodField()
+    payment_status = serializers.SerializerMethodField()
+    payments = SalaryPaymentSerializer(many=True, read_only=True)
 
     class Meta:
         model = SalarySlip
@@ -79,6 +89,17 @@ class SalarySlipSerializer(serializers.ModelSerializer):
             'id', 'staff_id', 'month', 'working_days', 'present_days',
             'hourly_rate_snapshot', 'total_hours', 'gross',
             'advance_deduction', 'other_deduction', 'net',
-            'is_paid', 'paid_on', 'mode', 'notes'
+            'amount_paid', 'remaining_amount', 'payment_status',
+            'is_paid', 'paid_on', 'mode', 'notes', 'payments'
         ]
-        read_only_fields = ['id']
+        read_only_fields = ['id', 'amount_paid', 'remaining_amount', 'payment_status', 'payments']
+
+    def get_remaining_amount(self, obj):
+        return f"{obj.remaining_amount:.2f}"
+
+    def get_payment_status(self, obj):
+        if obj.is_paid:
+            return 'PAID'
+        if Decimal(str(obj.amount_paid or 0)) > Decimal('0.00'):
+            return 'PARTIAL'
+        return 'PENDING'
