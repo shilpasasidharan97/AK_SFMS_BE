@@ -8,6 +8,7 @@ from django.contrib.auth import get_user_model
 from django.db.models.signals import post_save, post_delete
 
 from users.models import CustomUser
+from defaults.models import Designation
 from staff.models import StaffProfile, AttendanceRecord, AdvanceLoan, SalarySlip
 from finance.models import DailyBilling, Purchase, ExpenseCategory, Expense, CashLedger, BalanceAdjustment
 from finance.ledger_services import cascade_ledger_from
@@ -96,20 +97,27 @@ class Command(BaseCommand):
                 default_user.set_password("default1234")
                 default_user.save()
 
+                self.stdout.write("Creating designations...")
+                desig_cashier, _ = Designation.objects.get_or_create(name="Cashier", defaults={"default_role": "STAFF", "is_active": True})
+                desig_manager, _ = Designation.objects.get_or_create(name="Manager", defaults={"default_role": "MANAGER", "is_active": True})
+                desig_delivery, _ = Designation.objects.get_or_create(name="Delivery Associate", defaults={"default_role": "STAFF", "is_active": True})
+                desig_security, _ = Designation.objects.get_or_create(name="Security Guard", defaults={"default_role": "STAFF", "is_active": True})
+                Designation.objects.get_or_create(name="Helper", defaults={"default_role": "STAFF", "is_active": True})
+
                 self.stdout.write("Creating staff profiles...")
-                staff_1 = StaffProfile.objects.create(name="Amit Kumar", phone="9876543210", designation="Cashier", join_date="2025-01-15", base_salary=15000)
-                staff_2 = StaffProfile.objects.create(name="Pooja Sharma", phone="9876543211", designation="Manager", join_date="2024-06-10", base_salary=28000)
-                staff_3 = StaffProfile.objects.create(name="Vikram Singh", phone="9876543212", designation="Delivery Associate", join_date="2025-03-01", base_salary=12000)
-                staff_4 = StaffProfile.objects.create(name="Rohan Mehta", phone="9876543213", designation="Security Guard", join_date="2025-02-20", base_salary=10000)
+                staff_1 = StaffProfile.objects.create(user=cashier, name="Amit Kumar", phone="9876543210", designation=desig_cashier, join_date="2025-01-15", hourly_rate=Decimal("50.00"), full_day_hours=Decimal("12.00"), half_day_hours=Decimal("6.00"))
+                staff_2 = StaffProfile.objects.create(user=manager, name="Pooja Sharma", phone="9876543211", designation=desig_manager, join_date="2024-06-10", hourly_rate=Decimal("80.00"), full_day_hours=Decimal("12.00"), half_day_hours=Decimal("6.00"))
+                staff_3 = StaffProfile.objects.create(name="Vikram Singh", phone="9876543212", designation=desig_delivery, join_date="2025-03-01", hourly_rate=Decimal("40.00"), full_day_hours=Decimal("12.00"), half_day_hours=Decimal("6.00"))
+                staff_4 = StaffProfile.objects.create(name="Rohan Mehta", phone="9876543213", designation=desig_security, join_date="2025-02-20", hourly_rate=Decimal("35.00"), full_day_hours=Decimal("12.00"), half_day_hours=Decimal("6.00"))
 
                 self.stdout.write("Creating expense categories...")
-                cat_rent = ExpenseCategory.objects.create(name="Rent", is_fixed=True, fixed_amount=20000)
-                cat_elec = ExpenseCategory.objects.create(name="Electricity", is_fixed=True, fixed_amount=4500)
-                cat_salary = ExpenseCategory.objects.create(name="Salaries")
-                cat_logistics = ExpenseCategory.objects.create(name="Logistics & Transport")
-                cat_repairs = ExpenseCategory.objects.create(name="Maintenance & Repairs")
-                cat_hospitality = ExpenseCategory.objects.create(name="Snacks & Hospitality")
-                cat_misc = ExpenseCategory.objects.create(name="Miscellaneous")
+                cat_rent = ExpenseCategory.objects.create(name="Rent", is_fixed=True, fixed_amount=20000, is_system=True, show_in_quick_expense=False)
+                cat_elec = ExpenseCategory.objects.create(name="Electricity", is_fixed=True, fixed_amount=4500, is_system=True, show_in_quick_expense=False)
+                cat_salary = ExpenseCategory.objects.create(name="Salaries", is_system=True, show_in_quick_expense=False)
+                cat_logistics = ExpenseCategory.objects.create(name="Logistics & Transport", is_system=False, show_in_quick_expense=True)
+                cat_repairs = ExpenseCategory.objects.create(name="Maintenance & Repairs", is_system=False, show_in_quick_expense=True)
+                cat_hospitality = ExpenseCategory.objects.create(name="Snacks & Hospitality", is_system=False, show_in_quick_expense=True)
+                cat_misc = ExpenseCategory.objects.create(name="Miscellaneous", is_system=True, show_in_quick_expense=True)
 
                 # Set up helper arrays
                 suppliers = ["Sharma Distributors", "Metro Cash & Carry", "Universal Paper Corp", "Apex Logistics", "Garg Wholesale Traders", "Royal Packaging"]
@@ -136,10 +144,10 @@ class Command(BaseCommand):
                 # We save slips as paid on June 1st (date_obj = 2026-06-01, or start_date relative)
                 disbursement_date = datetime(start_date.year, start_date.month, 1, 10, 0, tzinfo=datetime_timezone.utc)
                 
-                slip_1 = SalarySlip.objects.create(staff=staff_1, month="2026-05", working_days=31, present_days=31, gross=Decimal("15000.00"), advance_deduction=Decimal("0.00"), other_deduction=Decimal("0.00"), net=Decimal("15000.00"), is_paid=True, payment_date=disbursement_date, payment_mode="BANK_TRANSFER", notes="Paid on time")
-                slip_2 = SalarySlip.objects.create(staff=staff_2, month="2026-05", working_days=31, present_days=31, gross=Decimal("28000.00"), advance_deduction=Decimal("0.00"), other_deduction=Decimal("0.00"), net=Decimal("28000.00"), is_paid=True, payment_date=disbursement_date, payment_mode="BANK_TRANSFER", notes="Paid on time")
-                slip_3 = SalarySlip.objects.create(staff=staff_3, month="2026-05", working_days=31, present_days=29, gross=Decimal("11225.81"), advance_deduction=Decimal("1000.00"), other_deduction=Decimal("500.00"), net=Decimal("9725.81"), is_paid=True, payment_date=disbursement_date, payment_mode="CASH", notes="Salary adjusted for 2 absent days and advance repayment")
-                slip_4 = SalarySlip.objects.create(staff=staff_4, month="2026-05", working_days=31, present_days=30, gross=Decimal("9677.42"), advance_deduction=Decimal("0.00"), other_deduction=Decimal("200.00"), net=Decimal("9477.42"), is_paid=True, payment_date=disbursement_date, payment_mode="CASH", notes="Paid")
+                slip_1 = SalarySlip.objects.create(staff=staff_1, month="2026-05", working_days=31, present_days=31, hourly_rate_snapshot=Decimal("50.00"), total_hours=Decimal("372.00"), gross=Decimal("18600.00"), advance_deduction=Decimal("0.00"), other_deduction=Decimal("0.00"), net=Decimal("18600.00"), is_paid=True, payment_date=disbursement_date, payment_mode="BANK_TRANSFER", notes="Paid on time")
+                slip_2 = SalarySlip.objects.create(staff=staff_2, month="2026-05", working_days=31, present_days=31, hourly_rate_snapshot=Decimal("80.00"), total_hours=Decimal("372.00"), gross=Decimal("29760.00"), advance_deduction=Decimal("0.00"), other_deduction=Decimal("0.00"), net=Decimal("29760.00"), is_paid=True, payment_date=disbursement_date, payment_mode="BANK_TRANSFER", notes="Paid on time")
+                slip_3 = SalarySlip.objects.create(staff=staff_3, month="2026-05", working_days=31, present_days=29, hourly_rate_snapshot=Decimal("40.00"), total_hours=Decimal("348.00"), gross=Decimal("13920.00"), advance_deduction=Decimal("1000.00"), other_deduction=Decimal("500.00"), net=Decimal("12420.00"), is_paid=True, payment_date=disbursement_date, payment_mode="CASH", notes="Salary adjusted for 2 absent days and advance repayment")
+                slip_4 = SalarySlip.objects.create(staff=staff_4, month="2026-05", working_days=31, present_days=30, hourly_rate_snapshot=Decimal("35.00"), total_hours=Decimal("360.00"), gross=Decimal("12600.00"), advance_deduction=Decimal("0.00"), other_deduction=Decimal("200.00"), net=Decimal("12400.00"), is_paid=True, payment_date=disbursement_date, payment_mode="CASH", notes="Paid")
 
                 # Create corresponding salary expenses in finance app
                 for slip in [slip_1, slip_2, slip_3, slip_4]:
@@ -246,22 +254,31 @@ class Command(BaseCommand):
                     # 5. Attendance records for each staff member on this day
                     for staff in [staff_1, staff_2, staff_3, staff_4]:
                         status_val = "PRESENT"
-                        leave_type_val = ""
+                        hours_val = staff.full_day_hours
                         
-                        # Add some variance matching staffStore.js
                         if staff == staff_3 and i == 12:
                             status_val = "ABSENT"
+                            hours_val = Decimal("0.00")
                         elif staff == staff_3 and i == 5:
                             status_val = "LEAVE"
-                            leave_type_val = "PAID"
+                            hours_val = Decimal("0.00")
                         elif staff == staff_4 and (i == 18 or i == 8):
                             status_val = "HALF"
+                            hours_val = staff.half_day_hours
+                        elif staff == staff_1 and i == 3:
+                            status_val = "CUSTOM"
+                            hours_val = Decimal("13.00")
                             
                         AttendanceRecord.objects.create(
                             date=current_date,
                             staff=staff,
                             status=status_val,
-                            leave_type=leave_type_val
+                            hours_worked=hours_val,
+                            leave_type="",
+                            approval_status="APPROVED",
+                            submitted_by=owner,
+                            reviewed_by=owner,
+                            reviewed_at=timezone.now()
                         )
 
                 # Create 3 notice notes

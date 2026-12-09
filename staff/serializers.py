@@ -1,22 +1,61 @@
+from decimal import Decimal
 from rest_framework import serializers
+from defaults.models import Designation
 from .models import StaffProfile, AttendanceRecord, AdvanceLoan, SalarySlip
+
 
 class StaffProfileSerializer(serializers.ModelSerializer):
     user_username = serializers.CharField(source='user.username', read_only=True)
+    designation = serializers.SlugRelatedField(
+        slug_field='name',
+        queryset=Designation.objects.all()
+    )
+    designation_id = serializers.UUIDField(source='designation.id', read_only=True)
 
     class Meta:
         model = StaffProfile
-        fields = ['id', 'name', 'phone', 'designation', 'join_date', 'base_salary', 'is_active', 'user', 'user_username', 'created_at', 'updated_at']
-        read_only_fields = ['id', 'user', 'user_username', 'created_at', 'updated_at']
+        fields = [
+            'id', 'name', 'phone', 'designation', 'designation_id', 'join_date',
+            'hourly_rate', 'full_day_hours', 'half_day_hours',
+            'is_active', 'user', 'user_username', 'created_at', 'updated_at'
+        ]
+        read_only_fields = ['id', 'designation_id', 'user', 'user_username', 'created_at', 'updated_at']
+
+    def validate_hourly_rate(self, value):
+        if value < Decimal('0.00'):
+            raise serializers.ValidationError("Hourly rate cannot be negative.")
+        return value
+
+    def validate(self, attrs):
+        full_hrs = attrs.get('full_day_hours', getattr(self.instance, 'full_day_hours', Decimal('12.00')))
+        half_hrs = attrs.get('half_day_hours', getattr(self.instance, 'half_day_hours', Decimal('6.00')))
+        if full_hrs <= Decimal('0.00') or full_hrs > Decimal('24.00'):
+            raise serializers.ValidationError({"full_day_hours": "Full day hours must be between 0 and 24."})
+        if half_hrs <= Decimal('0.00') or half_hrs > full_hrs:
+            raise serializers.ValidationError({"half_day_hours": "Half day hours must be > 0 and <= full day hours."})
+        return attrs
 
 
 class AttendanceRecordSerializer(serializers.ModelSerializer):
     staff_id = serializers.PrimaryKeyRelatedField(queryset=StaffProfile.objects.all(), source='staff')
+    staff_name = serializers.CharField(source='staff.name', read_only=True)
+    submitted_by_name = serializers.CharField(source='submitted_by.name', read_only=True, default='')
+    reviewed_by_name = serializers.CharField(source='reviewed_by.name', read_only=True, default='')
 
     class Meta:
         model = AttendanceRecord
-        fields = ['id', 'date', 'staff_id', 'status', 'leave_type', 'is_locked']
-        read_only_fields = ['id']
+        fields = [
+            'id', 'date', 'staff_id', 'staff_name', 'status', 'hours_worked',
+            'leave_type', 'is_locked', 'approval_status', 'pending_status',
+            'pending_hours_worked', 'submitted_by', 'submitted_by_name',
+            'reviewed_by', 'reviewed_by_name', 'reviewed_at'
+        ]
+        read_only_fields = ['id', 'approval_status', 'pending_status', 'pending_hours_worked', 'submitted_by', 'reviewed_by', 'reviewed_at']
+
+    def validate_hours_worked(self, value):
+        if value < Decimal('0.00') or value > Decimal('24.00'):
+            raise serializers.ValidationError("Hours worked must be between 0 and 24.")
+        return value
 
 
 class AdvanceLoanSerializer(serializers.ModelSerializer):
@@ -36,5 +75,10 @@ class SalarySlipSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = SalarySlip
-        fields = ['id', 'staff_id', 'month', 'working_days', 'present_days', 'gross', 'advance_deduction', 'other_deduction', 'net', 'is_paid', 'paid_on', 'mode', 'notes']
+        fields = [
+            'id', 'staff_id', 'month', 'working_days', 'present_days',
+            'hourly_rate_snapshot', 'total_hours', 'gross',
+            'advance_deduction', 'other_deduction', 'net',
+            'is_paid', 'paid_on', 'mode', 'notes'
+        ]
         read_only_fields = ['id']

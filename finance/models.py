@@ -56,6 +56,14 @@ class ExpenseCategory(models.Model):
     name = models.CharField(max_length=100, unique=True)
     is_fixed = models.BooleanField(default=False)
     fixed_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    is_system = models.BooleanField(
+        default=False,
+        help_text="System-locked categories cannot be deleted from the shop UI."
+    )
+    show_in_quick_expense = models.BooleanField(
+        default=True,
+        help_text="Show this category in the Dashboard Quick Expense dropdown."
+    )
 
     def __str__(self):
         return f"{self.name} ({'Fixed' if self.is_fixed else 'Variable'})"

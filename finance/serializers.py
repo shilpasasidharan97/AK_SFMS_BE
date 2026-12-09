@@ -24,8 +24,8 @@ class PurchaseSerializer(serializers.ModelSerializer):
 class ExpenseCategorySerializer(serializers.ModelSerializer):
     class Meta:
         model = ExpenseCategory
-        fields = ['id', 'name', 'is_fixed', 'fixed_amount']
-        read_only_fields = ['id']
+        fields = ['id', 'name', 'is_fixed', 'fixed_amount', 'is_system', 'show_in_quick_expense']
+        read_only_fields = ['id', 'is_system', 'show_in_quick_expense']
 
 
 class ExpenseSerializer(serializers.ModelSerializer):

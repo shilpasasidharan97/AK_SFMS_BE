@@ -36,6 +36,7 @@ INSTALLED_APPS = [
     'corsheaders',
     
     # Local apps
+    'defaults.apps.DefaultsConfig',
     'users.apps.UsersConfig',
     'finance.apps.FinanceConfig',
     'staff.apps.StaffConfig',

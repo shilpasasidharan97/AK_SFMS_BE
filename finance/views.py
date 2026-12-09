@@ -57,6 +57,15 @@ class ExpenseCategoryViewSet(viewsets.ModelViewSet):
             return [IsStaff()]
         return [IsOwner()]
 
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        if instance.is_system:
+            return response.Response(
+                {"detail": f"'{instance.name}' is a system-locked category and cannot be deleted."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        return super().destroy(request, *args, **kwargs)
+
 
 class ExpenseViewSet(viewsets.ModelViewSet):
     queryset = Expense.objects.all().order_by('-date')

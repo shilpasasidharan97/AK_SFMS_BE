@@ -195,6 +195,19 @@ class SFMSBackendTests(APITestCase):
         self.assertEqual(ledger_3.opening_balance, Decimal("2500.00"))
         self.assertEqual(ledger_3.closing_balance, Decimal("2700.00"))
 
+    def test_system_locked_category_cannot_be_deleted(self):
+        self.client.force_authenticate(user=self.owner)
+        locked_cat = ExpenseCategory.objects.create(name="Salaries", is_system=True, show_in_quick_expense=False)
+        custom_cat = ExpenseCategory.objects.create(name="Office Tea", is_system=False, show_in_quick_expense=True)
+
+        res_locked = self.client.delete(reverse('category-detail', args=[locked_cat.id]))
+        self.assertEqual(res_locked.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertTrue(ExpenseCategory.objects.filter(id=locked_cat.id).exists())
+
+        res_custom = self.client.delete(reverse('category-detail', args=[custom_cat.id]))
+        self.assertEqual(res_custom.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(ExpenseCategory.objects.filter(id=custom_cat.id).exists())
+
 
 class AdminDatePrimaryKeyTests(APITestCase):
     def test_parse_localized_date(self):
