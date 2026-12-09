@@ -34,7 +34,6 @@ def vendor_payment_saved(sender, instance, **kwargs):
             },
         )
     else:
-        # Remove any linked Expense if add_to_expense is False
         Expense.objects.filter(vendor_payment=instance).delete()
 
     cascade_ledger_from(instance.date)
@@ -49,6 +48,16 @@ def vendor_payment_deleted(sender, instance, **kwargs):
             or Decimal('0.00')
         )
         Purchase.objects.filter(pk=instance.purchase_id).update(amount_paid=total_paid)
+    cascade_ledger_from(instance.date)
+
+
+@receiver(post_save, sender=CustomerSale)
+def customer_sale_saved(sender, instance, **kwargs):
+    cascade_ledger_from(instance.date)
+
+
+@receiver(post_delete, sender=CustomerSale)
+def customer_sale_deleted(sender, instance, **kwargs):
     cascade_ledger_from(instance.date)
 
 

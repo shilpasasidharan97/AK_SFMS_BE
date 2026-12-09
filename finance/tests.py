@@ -176,9 +176,9 @@ class SFMSBackendTests(APITestCase):
         self.assertEqual(ledger_3.opening_balance, Decimal("1500.00"))
         self.assertEqual(ledger_3.closing_balance, Decimal("1700.00"))
 
-        # Step 4: Update day 1 transaction by adding 1000 cash
+        # Step 4: Update day 1 transaction by adding 1000 to total sale
         b1 = DailyBilling.objects.get(date=day_1)
-        b1.cash_amount = Decimal("2000.00")
+        b1.grand_total = Decimal("2000.00")
         b1.save() # Triggers signal to cascade from day 1
 
         # Check that closing balance of day 1, and both open/close balances of day 2 and day 3 are updated correctly
@@ -207,6 +207,162 @@ class SFMSBackendTests(APITestCase):
         res_custom = self.client.delete(reverse('category-detail', args=[custom_cat.id]))
         self.assertEqual(res_custom.status_code, status.HTTP_204_NO_CONTENT)
         self.assertFalse(ExpenseCategory.objects.filter(id=custom_cat.id).exists())
+
+    def test_daily_billing_auto_cash_credit_due_expenses_and_audit_log(self):
+        from finance.models import DailyBillingAuditLog
+        from parties.models import Customer, CustomerSale, CustomerPayment
+
+        self.client.force_authenticate(user=self.owner)
+        yesterday = date.today() - timedelta(days=1)
+        today = date.today()
+
+        # Setup: Customer owes ₹1,000 from yesterday, repays ₹600 Cash + ₹400 GPay today;
+        # Another credit sale today of ₹1,500 (₹500 paid upfront -> ₹1,000 unpaid credit today)
+        cust = Customer.objects.create(name="Suresh", phone="9847000111")
+        CustomerSale.objects.create(
+            customer=cust,
+            date=yesterday,
+            description="Yesterday credit bill",
+            total_amount=Decimal("1000.00"),
+            amount_paid=Decimal("0.00"),
+            payment_mode="CREDIT",
+            created_by=self.owner,
+        )
+        CustomerPayment.objects.create(
+            customer=cust,
+            date=today,
+            amount=Decimal("600.00"),
+            payment_mode="CASH",
+            include_in_ledger=True,
+            notes="Cash due recovery",
+            created_by=self.owner,
+        )
+        CustomerPayment.objects.create(
+            customer=cust,
+            date=today,
+            amount=Decimal("400.00"),
+            payment_mode="GPAY",
+            include_in_ledger=True,
+            notes="GPay due recovery",
+            created_by=self.owner,
+        )
+        today_sale = CustomerSale.objects.create(
+            customer=cust,
+            date=today,
+            description="Today partial credit bill",
+            total_amount=Decimal("1500.00"),
+            amount_paid=Decimal("500.00"),
+            payment_mode="CASH",
+            created_by=self.owner,
+        )
+        CustomerPayment.objects.create(
+            customer=cust,
+            sale=today_sale,
+            date=today,
+            amount=Decimal("500.00"),
+            payment_mode="CASH",
+            include_in_ledger=False,
+            created_by=self.owner,
+        )
+
+        # Daily expense today: ₹800 Rent
+        Expense.objects.create(
+            date=today,
+            category=self.category,
+            paid_to="Landlord",
+            amount=Decimal("800.00"),
+            created_by=self.owner,
+        )
+
+        # 1. Check day-summary endpoint
+        summary_res = self.client.get(reverse('billing-day-summary'), {'date': today.isoformat()})
+        self.assertEqual(summary_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(summary_res.data['credit_amount'], '1000.00')
+        self.assertEqual(summary_res.data['due_collection'], '1000.00')
+        self.assertEqual(summary_res.data['due_collection_cash'], '600.00')
+        self.assertEqual(summary_res.data['due_collection_digital'], '400.00')
+        self.assertEqual(summary_res.data['expenses_total'], '800.00')
+
+        # 2. Validation guard: GPay (9500) + Credit (1000) > Total (10000) -> 400
+        bad_res = self.client.post(
+            reverse('billing-list'),
+            {
+                "date": today.isoformat(),
+                "opening_balance": "2000.00",
+                "total_bills": 40,
+                "grand_total": "10000.00",
+                "gpay_amount": "9500.00",
+                "after_12am_cash_sale": "300.00",
+            },
+            format='json',
+        )
+        self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 3. Valid billing creation: Total 10000, GPay 4000, Credit 1000 -> Cash auto-calculated = 5000!
+        # Closing Cash = Opening (2000) + Cash (5000) + DueCash (600) + After12am (300) - Expenses (800) = 7100!
+        create_res = self.client.post(
+            reverse('billing-list'),
+            {
+                "date": today.isoformat(),
+                "opening_balance": "2000.00",
+                "total_bills": 40,
+                "grand_total": "10000.00",
+                "gpay_amount": "4000.00",
+                "after_12am_cash_sale": "300.00",
+                "note": "Initial closing",
+            },
+            format='json',
+        )
+        self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(create_res.data['cash_amount'], '5000.00')
+        self.assertEqual(create_res.data['gpay_amount'], '4000.00')
+        self.assertEqual(create_res.data['credit_amount'], '1000.00')
+        self.assertEqual(create_res.data['due_collection'], '1000.00')
+        self.assertEqual(create_res.data['expenses_total'], '800.00')
+        self.assertEqual(create_res.data['closing_cash'], '7100.00')
+        self.assertEqual(create_res.data['audit_count'], 1)
+
+        # CashLedger billing_total = (10000 - 1000 credit) + 300 after12am = 9300, customer_receipts = 1000
+        ledger = CashLedger.objects.get(date=today)
+        self.assertEqual(ledger.billing_total, Decimal("9300.00"))
+        self.assertEqual(ledger.customer_receipts_total, Decimal("1000.00"))
+
+        # 4. Edit entry -> Audit log records exact diff (Total 11000, GPay 4000, Credit 1000 -> Cash auto = 6000!)
+        patch_res = self.client.patch(
+            reverse('billing-detail', args=[today.isoformat()]),
+            {"grand_total": "11000.00", "note": "Corrected POS total"},
+            format='json',
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_res.data['cash_amount'], '6000.00')
+        self.assertEqual(patch_res.data['gpay_amount'], '4000.00')
+        self.assertEqual(patch_res.data['closing_cash'], '8100.00')
+
+        audit_res = self.client.get(reverse('billing-audit-logs'), {'date': today.isoformat()})
+        self.assertEqual(audit_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(audit_res.data), 2)
+        latest_audit = audit_res.data[0]
+        self.assertEqual(latest_audit['action'], 'UPDATED')
+        self.assertEqual(latest_audit['changes']['grand_total'], {'old': '10000.00', 'new': '11000.00'})
+        self.assertEqual(latest_audit['changes']['cash_amount'], {'old': '5000.00', 'new': '6000.00'})
+
+        # 5. Non-owner cannot DELETE today's entry or CREATE a past date
+        self.client.force_authenticate(user=self.cashier)
+        del_staff = self.client.delete(reverse('billing-detail', args=[today.isoformat()]))
+        self.assertEqual(del_staff.status_code, status.HTTP_403_FORBIDDEN)
+
+        past_staff = self.client.post(
+            reverse('billing-list'),
+            {"date": yesterday.isoformat(), "total_bills": 5, "grand_total": "500.00", "gpay_amount": "0.00"},
+            format='json',
+        )
+        self.assertEqual(past_staff.status_code, status.HTTP_403_FORBIDDEN)
+
+        # 6. Owner delete records DELETED audit log
+        self.client.force_authenticate(user=self.owner)
+        del_owner = self.client.delete(reverse('billing-detail', args=[today.isoformat()]))
+        self.assertEqual(del_owner.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(DailyBillingAuditLog.objects.filter(billing_date=today, action='DELETED').count(), 1)
 
 
 class AdminDatePrimaryKeyTests(APITestCase):

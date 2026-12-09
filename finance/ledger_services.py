@@ -4,7 +4,7 @@ from django.db.models import Sum
 from decimal import Decimal
 from .models import CashLedger, DailyBilling, Purchase, Expense, BalanceAdjustment
 from staff.models import SalaryPayment, AdvanceLoan
-from parties.models import VendorPayment, CustomerPayment
+from parties.models import VendorPayment, CustomerSale, CustomerPayment
 
 def get_previous_ledger_closing_balance(date_obj):
     """
@@ -22,9 +22,21 @@ def update_ledger_for_date(date_obj):
     Recalculates totals and closing balance for a single date,
     and returns the CashLedger object.
     """
-    # 1. Billing Total
+    # 1. Realized Billing Total (Total Sale - Unpaid Customer Credit + After 12 AM Cash Sale)
     billing = DailyBilling.objects.filter(date=date_obj).first()
-    billing_total = billing.grand_total if billing else Decimal('0.00')
+    if billing:
+        sales_on_date = CustomerSale.objects.filter(date=date_obj)
+        total_cust_sales = sales_on_date.aggregate(total=Sum('total_amount'))['total'] or Decimal('0.00')
+        upfront_paid = (
+            CustomerPayment.objects.filter(sale__in=sales_on_date, date=date_obj)
+            .aggregate(total=Sum('amount'))['total']
+            or Decimal('0.00')
+        )
+        live_credit = max(Decimal('0.00'), total_cust_sales - upfront_paid)
+        realized_sales = max(Decimal('0.00'), billing.grand_total - live_credit)
+        billing_total = realized_sales + (billing.after_12am_cash_sale or Decimal('0.00'))
+    else:
+        billing_total = Decimal('0.00')
 
     # 1b. Customer Credit Receipts Total (only payments marked include_in_ledger=True so counter sales aren't double-counted)
     customer_receipts_total = (
