@@ -12,10 +12,7 @@ def vendor_payment_saved(sender, instance, **kwargs):
     # Add to daily Expenses only when explicitly chosen (add_to_expense=True).
     # All VendorPayments always update CashLedger (with 'Vendor Payments' excluded from expense_total to prevent double-counting).
     if instance.add_to_expense:
-        category, _ = ExpenseCategory.objects.get_or_create(
-            name='Vendor Payments',
-            defaults={'is_fixed': False, 'is_system': True, 'show_in_quick_expense': False},
-        )
+        category = ExpenseCategory.get_system_category('VENDOR_PAYMENTS', 'Vendor Payments')
         mode_label = instance.get_payment_mode_display()
         desc = f"Vendor payment ({mode_label})"
         if instance.notes:

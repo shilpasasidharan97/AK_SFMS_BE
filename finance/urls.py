@@ -3,7 +3,7 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     DailyBillingViewSet, PurchaseViewSet, ExpenseCategoryViewSet,
     ExpenseViewSet, CashLedgerViewSet, BalanceAdjustmentViewSet,
-    DashboardSummaryView
+    DashboardSummaryView, AuditLogListView, ReportsSummaryView, ReportsExportView,
 )
 
 router = DefaultRouter()
@@ -16,5 +16,8 @@ router.register(r'adjustments', BalanceAdjustmentViewSet, basename='adjustment')
 
 urlpatterns = [
     path('dashboard/summary/', DashboardSummaryView.as_view(), name='dashboard-summary'),
+    path('audit-logs/', AuditLogListView.as_view(), name='audit-logs'),
+    path('reports/summary/', ReportsSummaryView.as_view(), name='reports-summary'),
+    path('reports/export/', ReportsExportView.as_view(), name='reports-export'),
     path('', include(router.urls)),
 ]

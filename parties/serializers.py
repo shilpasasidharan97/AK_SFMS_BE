@@ -1,6 +1,6 @@
 import re
-from datetime import date
 from decimal import Decimal
+from django.utils import timezone
 from rest_framework import serializers
 from users.serializers import UserSerializer
 from .models import Vendor, VendorPayment, Customer, CustomerSale, CustomerPayment
@@ -122,7 +122,7 @@ class VendorPaymentSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'created_by', 'created_by_detail', 'created_at']
 
     def validate_date(self, value):
-        if value > date.today():
+        if value > timezone.localdate():
             raise serializers.ValidationError("Payment date cannot be in the future.")
         return value
 
@@ -298,7 +298,7 @@ class CustomerSaleSerializer(serializers.ModelSerializer):
         return 'CREDIT'
 
     def validate_date(self, value):
-        if value > date.today():
+        if value > timezone.localdate():
             raise serializers.ValidationError("Sale date cannot be in the future.")
         return value
 
@@ -355,7 +355,7 @@ class CustomerPaymentSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'customer_name', 'created_by', 'created_by_detail', 'created_at']
 
     def validate_date(self, value):
-        if value > date.today():
+        if value > timezone.localdate():
             raise serializers.ValidationError("Payment date cannot be in the future.")
         return value
 

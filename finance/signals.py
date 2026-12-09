@@ -17,10 +17,7 @@ def purchase_saved(sender, instance, **kwargs):
     # Vendor-linked purchases manage Expense via VendorPayment signals to avoid duplicates.
     if instance.vendor_id is None:
         if instance.payment_mode != 'CREDIT' and instance.add_to_expense:
-            category, _ = ExpenseCategory.objects.get_or_create(
-                name='Purchases',
-                defaults={'is_fixed': False, 'is_system': True, 'show_in_quick_expense': False},
-            )
+            category = ExpenseCategory.get_system_category('PURCHASES', 'Purchases')
             source = instance.purchased_from or instance.supplier_name or 'Shop Purchase'
             mode_label = instance.get_payment_mode_display()
             desc = f"Shop purchase ({mode_label}): {instance.description}"

@@ -6,6 +6,7 @@ from django.utils import timezone
 from rest_framework import viewsets, status, response, decorators, permissions
 from rest_framework.permissions import IsAuthenticated
 from users.permissions import IsOwner, IsManager, IsStaff
+from finance.audit_services import record_audit_log
 from .models import StaffProfile, AttendanceRecord, AdvanceLoan, SalarySlip, SalaryPayment
 from .serializers import (
     StaffProfileSerializer, AttendanceRecordSerializer,
@@ -140,7 +141,7 @@ class AttendanceRecordViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        if date_obj > date.today():
+        if date_obj > timezone.localdate():
             return response.Response(
                 {"detail": "Cannot record attendance for future dates."},
                 status=status.HTTP_400_BAD_REQUEST
@@ -365,10 +366,7 @@ class AdvanceLoanViewSet(viewsets.ModelViewSet):
                 staff = advance.staff
                 from finance.models import Expense, ExpenseCategory
 
-                category, _ = ExpenseCategory.objects.get_or_create(
-                    name='Salaries',
-                    defaults={'is_fixed': False, 'is_system': True, 'show_in_quick_expense': False}
-                )
+                category = ExpenseCategory.get_system_category('SALARIES', 'Salaries')
 
                 Expense.objects.create(
                     date=advance.date,
@@ -378,6 +376,12 @@ class AdvanceLoanViewSet(viewsets.ModelViewSet):
                     amount=advance.amount,
                     created_by=self.request.user
                 )
+            record_audit_log(
+                self.request.user,
+                f"Issued salary advance to {advance.staff.name} (₹{advance.amount}, {advance.get_payment_mode_display()})",
+                'AdvanceLoan',
+                advance.id,
+            )
 
 
 class SalarySlipViewSet(viewsets.ModelViewSet):
@@ -593,19 +597,22 @@ class SalarySlipViewSet(viewsets.ModelViewSet):
             # 4. Log as daily Expense ONLY when paid via CASH; BANK_TRANSFER goes to CashLedger only
             if payment_mode == 'CASH':
                 from finance.models import Expense, ExpenseCategory
-                category, _ = ExpenseCategory.objects.get_or_create(
-                    name='Salaries',
-                    defaults={'is_fixed': False, 'is_system': True, 'show_in_quick_expense': False}
-                )
+                category = ExpenseCategory.get_system_category('SALARIES', 'Salaries')
                 label = "Partial Salary" if not salary_slip.is_paid else "Disbursed Salary"
                 Expense.objects.create(
-                    date=now.date(),
+                    date=timezone.localdate(now),
                     category=category,
                     paid_to=salary_slip.staff.name,
                     description=f"{label} for {salary_slip.month}. {notes}".strip(),
                     amount=pay_amount,
                     created_by=self.request.user
                 )
+            record_audit_log(
+                self.request.user,
+                f"Recorded salary payment for {salary_slip.staff.name} ({salary_slip.month}): ₹{pay_amount} via {payment_mode}",
+                'SalarySlip',
+                salary_slip.id,
+            )
 
         salary_slip.refresh_from_db()
         serializer = self.get_serializer(salary_slip)

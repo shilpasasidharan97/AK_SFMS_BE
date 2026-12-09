@@ -41,21 +41,25 @@ def compute_billing_day_summary(date_obj):
     )
     due_collection = _dec(due_collection_cash + due_collection_digital)
 
-    # 3. Daily Expenses total & breakdown on date_obj
+    # 3. Daily Expenses total & breakdown on date_obj (keyed on immutable system_code / FK links)
     day_expenses = Expense.objects.filter(date=date_obj)
     expenses_total = _dec(day_expenses.aggregate(total=Sum('amount'))['total'])
 
+    salaries_q = Q(category__system_code='SALARIES')
+    vendor_q = Q(vendor_payment__isnull=False) | Q(category__system_code='VENDOR_PAYMENTS')
+    purchases_q = Q(purchase__isnull=False) | Q(category__system_code='PURCHASES')
+
     salaries_expense = _dec(
-        day_expenses.filter(category__name='Salaries').aggregate(total=Sum('amount'))['total']
+        day_expenses.filter(salaries_q).aggregate(total=Sum('amount'))['total']
     )
     vendor_payments_expense = _dec(
-        day_expenses.filter(category__name='Vendor Payments').aggregate(total=Sum('amount'))['total']
+        day_expenses.filter(vendor_q).aggregate(total=Sum('amount'))['total']
     )
     shop_purchases_expense = _dec(
-        day_expenses.filter(category__name='Purchases').aggregate(total=Sum('amount'))['total']
+        day_expenses.filter(purchases_q).aggregate(total=Sum('amount'))['total']
     )
     regular_expenses = _dec(
-        day_expenses.exclude(category__name__in=['Salaries', 'Vendor Payments', 'Purchases'])
+        day_expenses.exclude(salaries_q | vendor_q | purchases_q)
         .aggregate(total=Sum('amount'))['total']
     )
 

@@ -1,6 +1,6 @@
 import re
-from datetime import date
 from decimal import Decimal
+from django.utils import timezone
 from rest_framework import serializers
 from defaults.models import Designation
 from .models import StaffProfile, AttendanceRecord, AdvanceLoan, SalarySlip, SalaryPayment
@@ -54,7 +54,7 @@ class StaffProfileSerializer(serializers.ModelSerializer):
         return cleaned
 
     def validate_join_date(self, value):
-        if value > date.today():
+        if value > timezone.localdate():
             raise serializers.ValidationError("Join date cannot be in the future.")
         return value
 

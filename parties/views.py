@@ -5,6 +5,7 @@ from django.db.models.deletion import ProtectedError
 from rest_framework import viewsets, status, response
 from users.permissions import IsOwner, IsManager
 from finance.ledger_services import cascade_ledger_from
+from finance.audit_services import record_audit_log
 from .models import Vendor, VendorPayment, Customer, CustomerSale, CustomerPayment
 from .serializers import (
     VendorSerializer,
@@ -23,6 +24,10 @@ class VendorViewSet(viewsets.ModelViewSet):
         if self.action in ['list', 'retrieve', 'create']:
             return [IsManager()]
         return [IsOwner()]
+
+    def perform_create(self, serializer):
+        vendor = serializer.save()
+        record_audit_log(self.request.user, f"Added vendor: {vendor.name}", 'Vendor', vendor.id)
 
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
@@ -63,6 +68,12 @@ class VendorPaymentViewSet(viewsets.ModelViewSet):
             )
             payment.purchase.amount_paid = total_paid
             payment.purchase.save(update_fields=['amount_paid', 'updated_at'])
+        record_audit_log(
+            self.request.user,
+            f"Recorded payment to vendor {payment.vendor.name} (₹{payment.amount}, {payment.get_payment_mode_display()})",
+            'VendorPayment',
+            payment.id,
+        )
 
     @transaction.atomic
     def perform_update(self, serializer):
@@ -92,6 +103,10 @@ class CustomerViewSet(viewsets.ModelViewSet):
         if self.action in ['list', 'retrieve', 'create']:
             return [IsManager()]
         return [IsOwner()]
+
+    def perform_create(self, serializer):
+        customer = serializer.save()
+        record_audit_log(self.request.user, f"Added customer: {customer.name}", 'Customer', customer.id)
 
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
@@ -153,6 +168,12 @@ class CustomerSaleViewSet(viewsets.ModelViewSet):
                 notes=sale.notes or f"Upfront payment for {sale.description}",
                 created_by=self.request.user,
             )
+        record_audit_log(
+            self.request.user,
+            f"Logged sale for customer {customer.name}: {sale.description} (₹{sale.total_amount})",
+            'CustomerSale',
+            sale.id,
+        )
 
 
 class CustomerPaymentViewSet(viewsets.ModelViewSet):
@@ -182,6 +203,12 @@ class CustomerPaymentViewSet(viewsets.ModelViewSet):
             )
             payment.sale.amount_paid = total_paid
             payment.sale.save(update_fields=['amount_paid', 'updated_at'])
+        record_audit_log(
+            self.request.user,
+            f"Recorded payment from customer {payment.customer.name} (₹{payment.amount}, {payment.get_payment_mode_display()})",
+            'CustomerPayment',
+            payment.id,
+        )
 
     @transaction.atomic
     def perform_update(self, serializer):

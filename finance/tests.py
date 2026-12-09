@@ -501,6 +501,174 @@ class SFMSBackendTests(APITestCase):
         res_def = self.client.get(url)
         self.assertEqual(res_def.status_code, status.HTTP_403_FORBIDDEN)
 
+    def test_system_code_survives_category_rename_in_ledger_and_billing(self):
+        from django.utils import timezone
+        from finance.billing_services import compute_billing_day_summary
+
+        today = timezone.localdate()
+        sal_cat = ExpenseCategory.get_system_category('SALARIES', 'Salaries')
+        sal_cat.name = 'Staff Payroll'
+        sal_cat.save(update_fields=['name'])
+
+        pur_cat = ExpenseCategory.get_system_category('PURCHASES', 'Purchases')
+        pur_cat.name = 'Inventory Buying'
+        pur_cat.save(update_fields=['name'])
+
+        # Resolving by system_code returns renamed category without creating a duplicate
+        self.assertEqual(ExpenseCategory.get_system_category('SALARIES', 'Salaries').id, sal_cat.id)
+        self.assertEqual(ExpenseCategory.get_system_category('PURCHASES', 'Purchases').id, pur_cat.id)
+
+        # Log a regular expense, a renamed-salary expense, and an ad-hoc purchase with add_to_expense=True
+        Expense.objects.create(
+            date=today,
+            category=self.category,
+            paid_to="Shop Utility",
+            amount=Decimal("500.00"),
+            created_by=self.owner,
+        )
+        Expense.objects.create(
+            date=today,
+            category=sal_cat,
+            paid_to="Ravi",
+            amount=Decimal("2000.00"),
+            created_by=self.owner,
+        )
+        Purchase.objects.create(
+            date=today,
+            type='Shop',
+            purchased_from='Local Mart',
+            description='Paper cups',
+            amount=Decimal("750.00"),
+            payment_mode='CASH',
+            add_to_expense=True,
+            created_by=self.owner,
+        )
+
+        # CashLedger must exclude both renamed system categories from expense_total (only ₹500 regular expense)
+        ledger = CashLedger.objects.get(date=today)
+        self.assertEqual(ledger.expense_total, Decimal("500.00"))
+        self.assertEqual(ledger.purchase_total, Decimal("750.00"))
+
+        # DailyBilling summary breakdown must still categorize by immutable system_code
+        summary = compute_billing_day_summary(today)
+        self.assertEqual(summary['expenses_total'], Decimal("3250.00"))
+        self.assertEqual(summary['expense_breakdown']['regular_expenses'], '500.00')
+        self.assertEqual(summary['expense_breakdown']['salaries_expense'], '2000.00')
+        self.assertEqual(summary['expense_breakdown']['shop_purchases_expense'], '750.00')
+
+    def test_persistent_audit_logs_and_reports_summary_export(self):
+        from django.utils import timezone
+
+        today = timezone.localdate()
+        month_str = f"{today.year:04d}-{today.month:02d}"
+
+        self.client.force_authenticate(user=self.owner)
+        # Create billing & expense via API to populate persistent AuditLog
+        bill_res = self.client.post(
+            reverse('billing-list'),
+            {
+                "date": today.isoformat(),
+                "opening_balance": "1000.00",
+                "total_bills": 12,
+                "grand_total": "9000.00",
+                "gpay_amount": "3000.00",
+                "after_12am_cash_sale": "0.00",
+            },
+            format='json',
+        )
+        self.assertEqual(bill_res.status_code, status.HTTP_201_CREATED)
+
+        exp_res = self.client.post(
+            reverse('expense-list'),
+            {
+                "date": today.isoformat(),
+                "category": str(self.category.id),
+                "paid_to": "BESCOM",
+                "amount": "1200.00",
+            },
+            format='json',
+        )
+        self.assertEqual(exp_res.status_code, status.HTTP_201_CREATED)
+
+        # Owner can read persistent PostgreSQL audit logs
+        audit_res = self.client.get(reverse('audit-logs'))
+        self.assertEqual(audit_res.status_code, status.HTTP_200_OK)
+        models_logged = {row['model_name'] for row in audit_res.data}
+        self.assertIn('DailyBilling', models_logged)
+        self.assertIn('Expense', models_logged)
+
+        # Staff cannot read audit logs or reports
+        self.client.force_authenticate(user=self.cashier)
+        self.assertEqual(self.client.get(reverse('audit-logs')).status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.get(reverse('reports-summary')).status_code, status.HTTP_403_FORBIDDEN)
+
+        # Owner gets server-aggregated daily, weekly, and monthly reports + real CSV export
+        self.client.force_authenticate(user=self.owner)
+        daily = self.client.get(reverse('reports-summary'), {'mode': 'daily', 'date': today.isoformat()})
+        self.assertEqual(daily.status_code, status.HTTP_200_OK)
+        self.assertTrue(daily.data['has_data'])
+        self.assertEqual(daily.data['grand_total'], 9000.0)
+        self.assertEqual(daily.data['normal_expenses_total'], 1200.0)
+
+        weekly = self.client.get(reverse('reports-summary'), {'mode': 'weekly', 'date': today.isoformat()})
+        self.assertEqual(weekly.status_code, status.HTTP_200_OK)
+        self.assertTrue(weekly.data['has_data'])
+        self.assertEqual(weekly.data['total_revenue'], 9000.0)
+
+        monthly = self.client.get(reverse('reports-summary'), {'mode': 'monthly', 'month': month_str})
+        self.assertEqual(monthly.status_code, status.HTTP_200_OK)
+        self.assertTrue(monthly.data['has_data'])
+        self.assertEqual(monthly.data['revenue'], 9000.0)
+        self.assertEqual(monthly.data['net_profit'], 7800.0)
+
+        csv_res = self.client.get(reverse('reports-export'), {'mode': 'monthly', 'month': month_str})
+        self.assertEqual(csv_res.status_code, status.HTTP_200_OK)
+        self.assertIn('text/csv', csv_res['Content-Type'])
+        csv_body = csv_res.content.decode('utf-8-sig')
+        self.assertIn('Monthly P&L Financial Report', csv_body)
+        self.assertIn('9000.00', csv_body)
+
+    def test_expense_multipart_receipt_upload_and_validation(self):
+        import tempfile
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.test import override_settings
+        from django.utils import timezone
+
+        today = timezone.localdate()
+        self.client.force_authenticate(user=self.owner)
+
+        with tempfile.TemporaryDirectory() as tmp_media:
+            with override_settings(MEDIA_ROOT=tmp_media):
+                valid_pdf = SimpleUploadedFile('bill.pdf', b'%PDF-1.4 test receipt', content_type='application/pdf')
+                res_ok = self.client.post(
+                    reverse('expense-list'),
+                    {
+                        'date': today.isoformat(),
+                        'category': str(self.category.id),
+                        'paid_to': 'Power Corp',
+                        'amount': '450.00',
+                        'receipt': valid_pdf,
+                    },
+                    format='multipart',
+                )
+                self.assertEqual(res_ok.status_code, status.HTTP_201_CREATED)
+                self.assertTrue(res_ok.data['receipt'].endswith('.pdf'))
+
+                bad_file = SimpleUploadedFile('virus.exe', b'MZbad', content_type='application/octet-stream')
+                res_bad = self.client.post(
+                    reverse('expense-list'),
+                    {
+                        'date': today.isoformat(),
+                        'category': str(self.category.id),
+                        'paid_to': 'Unknown',
+                        'amount': '100.00',
+                        'receipt': bad_file,
+                    },
+                    format='multipart',
+                )
+                self.assertEqual(res_bad.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn('receipt', res_bad.data)
+
 
 class AdminDatePrimaryKeyTests(APITestCase):
     def test_parse_localized_date(self):
