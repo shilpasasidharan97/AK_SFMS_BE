@@ -669,6 +669,177 @@ class SFMSBackendTests(APITestCase):
                 self.assertEqual(res_bad.status_code, status.HTTP_400_BAD_REQUEST)
                 self.assertIn('receipt', res_bad.data)
 
+    def test_all_date_forms_save_cleanly_on_ist_localdate(self):
+        from django.utils import timezone
+        from defaults.models import Designation, VendorType
+
+        today_str = timezone.localdate().isoformat()
+        self.client.force_authenticate(user=self.owner)
+
+        # 1. Daily Billing
+        r_bill = self.client.post(
+            reverse('billing-list'),
+            {
+                'date': today_str,
+                'opening_balance': '1000.00',
+                'total_bills': 10,
+                'grand_total': '5000.00',
+                'gpay_amount': '2000.00',
+                'after_12am_cash_sale': '0.00',
+            },
+            format='json',
+        )
+        self.assertEqual(r_bill.status_code, status.HTTP_201_CREATED, r_bill.data)
+
+        # 2. Expense
+        r_exp = self.client.post(
+            reverse('expense-list'),
+            {
+                'date': today_str,
+                'category': str(self.category.id),
+                'paid_to': 'Power Corp',
+                'amount': '300.00',
+            },
+            format='json',
+        )
+        self.assertEqual(r_exp.status_code, status.HTTP_201_CREATED, r_exp.data)
+
+        # 3. Balance Adjustment
+        r_adj = self.client.post(
+            reverse('adjustment-list'),
+            {'date': today_str, 'amount': '500.00', 'reason': 'Opening float'},
+            format='json',
+        )
+        self.assertEqual(r_adj.status_code, status.HTTP_201_CREATED, r_adj.data)
+
+        # 4. Vendor + Supplier Purchase + Vendor Payment
+        vt, _ = VendorType.objects.get_or_create(name='Supplier')
+        r_vendor = self.client.post(
+            reverse('vendor-list'),
+            {'name': 'Fresh Farms', 'phone': '9847001122', 'vendor_type': str(vt.id)},
+            format='json',
+        )
+        self.assertEqual(r_vendor.status_code, status.HTTP_201_CREATED, r_vendor.data)
+        vendor_id = r_vendor.data['id']
+
+        r_pur = self.client.post(
+            reverse('purchase-list'),
+            {
+                'date': today_str,
+                'type': 'Supplier',
+                'vendor': vendor_id,
+                'description': 'Fresh produce lot',
+                'amount': '2000.00',
+                'payment_mode': 'CREDIT',
+                'initial_paid_amount': '0.00',
+                'add_to_expense': False,
+            },
+            format='json',
+        )
+        self.assertEqual(r_pur.status_code, status.HTTP_201_CREATED, r_pur.data)
+
+        r_vpay = self.client.post(
+            reverse('vendor-payment-list'),
+            {
+                'vendor': vendor_id,
+                'date': today_str,
+                'amount': '500.00',
+                'payment_mode': 'CASH',
+                'add_to_expense': True,
+            },
+            format='json',
+        )
+        self.assertEqual(r_vpay.status_code, status.HTTP_201_CREATED, r_vpay.data)
+
+        # 5. Customer + Customer Sale + Customer Payment
+        r_cust = self.client.post(
+            reverse('customer-list'),
+            {'name': 'Anil Kumar', 'phone': '9847002233'},
+            format='json',
+        )
+        self.assertEqual(r_cust.status_code, status.HTTP_201_CREATED, r_cust.data)
+        cust_id = r_cust.data['id']
+
+        r_sale = self.client.post(
+            reverse('customer-sale-list'),
+            {
+                'customer': cust_id,
+                'date': today_str,
+                'description': 'Groceries pack',
+                'total_amount': '1000.00',
+                'payment_mode': 'CREDIT',
+                'initial_paid_amount': '0.00',
+            },
+            format='json',
+        )
+        self.assertEqual(r_sale.status_code, status.HTTP_201_CREATED, r_sale.data)
+
+        r_cpay = self.client.post(
+            reverse('customer-payment-list'),
+            {
+                'customer': cust_id,
+                'date': today_str,
+                'amount': '400.00',
+                'payment_mode': 'CASH',
+                'include_in_ledger': True,
+            },
+            format='json',
+        )
+        self.assertEqual(r_cpay.status_code, status.HTTP_201_CREATED, r_cpay.data)
+
+        # 6. Staff Profile + Attendance + Advance Loan
+        desig, _ = Designation.objects.get_or_create(name='Cashier', defaults={'default_role': 'STAFF'})
+        r_staff = self.client.post(
+            reverse('staff-list'),
+            {
+                'name': 'Meera Nair',
+                'phone': '9847003344',
+                'designation': desig.name,
+                'join_date': today_str,
+                'hourly_rate': '100.00',
+            },
+            format='json',
+        )
+        self.assertEqual(r_staff.status_code, status.HTTP_201_CREATED, r_staff.data)
+        staff_id = r_staff.data['id']
+
+        r_att = self.client.post(
+            reverse('attendance-bulk-save'),
+            {
+                'dateStr': today_str,
+                'gridRecords': [{'staff_id': staff_id, 'status': 'PRESENT', 'hours_worked': '12.00'}],
+            },
+            format='json',
+        )
+        self.assertEqual(r_att.status_code, status.HTTP_200_OK, r_att.data)
+
+        r_adv = self.client.post(
+            reverse('advance-list'),
+            {
+                'staff_id': staff_id,
+                'given_on': today_str,
+                'amount': '1000.00',
+                'payment_mode': 'CASH',
+                'monthly_deduction': '250.00',
+                'reason': 'Personal need',
+            },
+            format='json',
+        )
+        self.assertEqual(r_adv.status_code, status.HTTP_201_CREATED, r_adv.data)
+
+        # 7. Note
+        r_note = self.client.post(
+            reverse('note-list'),
+            {
+                'date': today_str,
+                'title': 'Check milk stock',
+                'body': 'Verify morning delivery count',
+                'assigned_to': 'Owner',
+            },
+            format='json',
+        )
+        self.assertEqual(r_note.status_code, status.HTTP_201_CREATED, r_note.data)
+
 
 class AdminDatePrimaryKeyTests(APITestCase):
     def test_parse_localized_date(self):

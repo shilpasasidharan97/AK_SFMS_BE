@@ -6,6 +6,10 @@ from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import path, include
 
+admin.site.site_header = "AK Super Admin"
+admin.site.site_title = "AK Admin"
+admin.site.index_title = "AK Administration"
+
 urlpatterns = [
     path('admin/', admin.site.urls),
     # Auth endpoints route to users app

@@ -2,6 +2,7 @@ from datetime import date
 from decimal import Decimal
 from django.contrib.auth import get_user_model
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 from defaults.models import Designation
@@ -235,7 +236,7 @@ class HourlyPayrollAndApprovalTests(APITestCase):
         )
         self.assertEqual(res_disb_bank.status_code, status.HTTP_200_OK)
         slip_bank.refresh_from_db()
-        pay_date = slip_bank.payment_date.date()
+        pay_date = timezone.localdate(slip_bank.payment_date)
         self.assertEqual(Expense.objects.filter(date=pay_date).count(), 0)
         self.assertEqual(CashLedger.objects.get(date=pay_date).salary_total, Decimal('12000.00'))
 
@@ -253,8 +254,9 @@ class HourlyPayrollAndApprovalTests(APITestCase):
         )
         self.assertEqual(res_disb_cash.status_code, status.HTTP_200_OK)
         slip_cash.refresh_from_db()
-        self.assertEqual(Expense.objects.filter(date=slip_cash.payment_date.date()).count(), 1)
-        self.assertEqual(CashLedger.objects.get(date=slip_cash.payment_date.date()).salary_total, Decimal('18000.00'))
+        cash_pay_date = timezone.localdate(slip_cash.payment_date)
+        self.assertEqual(Expense.objects.filter(date=cash_pay_date).count(), 1)
+        self.assertEqual(CashLedger.objects.get(date=cash_pay_date).salary_total, Decimal('18000.00'))
 
     def test_partial_salary_payments_mixed_modes_and_overpayment_guard(self):
         from finance.models import Expense, CashLedger
@@ -281,7 +283,7 @@ class HourlyPayrollAndApprovalTests(APITestCase):
         self.assertEqual(len(res1.data['payments']), 1)
 
         slip.refresh_from_db()
-        pay_date = slip.payment_date.date()
+        pay_date = timezone.localdate(slip.payment_date)
         self.assertEqual(Expense.objects.filter(date=pay_date, amount=Decimal('5000.00')).count(), 1)
         self.assertEqual(CashLedger.objects.get(date=pay_date).salary_total, Decimal('5000.00'))
 
