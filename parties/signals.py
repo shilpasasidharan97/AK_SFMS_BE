@@ -4,7 +4,7 @@ from django.db.models.signals import post_save, post_delete
 from django.dispatch import receiver
 from finance.ledger_services import cascade_ledger_from
 from finance.models import Purchase, Expense, ExpenseCategory
-from .models import VendorPayment
+from .models import VendorPayment, CustomerSale, CustomerPayment
 
 
 @receiver(post_save, sender=VendorPayment)
@@ -49,4 +49,21 @@ def vendor_payment_deleted(sender, instance, **kwargs):
             or Decimal('0.00')
         )
         Purchase.objects.filter(pk=instance.purchase_id).update(amount_paid=total_paid)
+    cascade_ledger_from(instance.date)
+
+
+@receiver(post_save, sender=CustomerPayment)
+def customer_payment_saved(sender, instance, **kwargs):
+    cascade_ledger_from(instance.date)
+
+
+@receiver(post_delete, sender=CustomerPayment)
+def customer_payment_deleted(sender, instance, **kwargs):
+    if instance.sale_id:
+        total_paid = (
+            CustomerPayment.objects.filter(sale_id=instance.sale_id)
+            .aggregate(total=Sum('amount'))['total']
+            or Decimal('0.00')
+        )
+        CustomerSale.objects.filter(pk=instance.sale_id).update(amount_paid=total_paid)
     cascade_ledger_from(instance.date)
