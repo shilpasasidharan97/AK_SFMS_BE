@@ -56,6 +56,7 @@ class PurchaseViewSet(viewsets.ModelViewSet):
     @transaction.atomic
     def perform_create(self, serializer):
         initial_paid = serializer.validated_data.pop('initial_paid_amount', None)
+        add_to_expense = serializer.validated_data.pop('add_to_expense', None)
         vendor = serializer.validated_data.get('vendor')
         amount = Decimal(str(serializer.validated_data['amount']))
         payment_mode = serializer.validated_data.get('payment_mode', 'GPAY')
@@ -73,11 +74,13 @@ class PurchaseViewSet(viewsets.ModelViewSet):
                 paid_now = amount
 
             stored_mode = 'CREDIT' if paid_now == Decimal('0.00') else payment_mode
+            should_add_expense = bool(add_to_expense) if paid_now > Decimal('0.00') else False
             purchase = serializer.save(
                 created_by=self.request.user,
                 supplier_name=supplier_name,
                 amount_paid=paid_now,
                 payment_mode=stored_mode,
+                add_to_expense=should_add_expense,
             )
             if paid_now > Decimal('0.00'):
                 VendorPayment.objects.create(
@@ -86,14 +89,17 @@ class PurchaseViewSet(viewsets.ModelViewSet):
                     date=purchase.date,
                     amount=paid_now,
                     payment_mode=stored_mode,
+                    add_to_expense=should_add_expense,
                     notes=purchase.note or f"Upfront payment for {purchase.description}",
                     created_by=self.request.user,
                 )
         else:
             paid_now = Decimal('0.00') if payment_mode == 'CREDIT' else amount
+            should_add_expense = bool(add_to_expense) if payment_mode != 'CREDIT' else False
             serializer.save(
                 created_by=self.request.user,
                 amount_paid=paid_now,
+                add_to_expense=should_add_expense,
             )
 
 
@@ -135,6 +141,11 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         if instance.vendor_payment_id:
             return response.Response(
                 {"detail": "This expense is linked to a Vendor Payment. Delete the payment from the Vendor's ledger instead."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if instance.purchase_id:
+            return response.Response(
+                {"detail": "This expense is linked to a Purchase. Delete the purchase from the Purchases page instead."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         return super().destroy(request, *args, **kwargs)

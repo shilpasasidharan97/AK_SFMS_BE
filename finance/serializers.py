@@ -26,6 +26,10 @@ class PurchaseSerializer(serializers.ModelSerializer):
         allow_null=True,
         write_only=True,
     )
+    add_to_expense = serializers.BooleanField(
+        required=False,
+        default=False,
+    )
 
     class Meta:
         model = Purchase
@@ -44,6 +48,7 @@ class PurchaseSerializer(serializers.ModelSerializer):
             'payment_status',
             'payment_mode',
             'initial_paid_amount',
+            'add_to_expense',
             'note',
             'created_by',
             'created_by_detail',
@@ -119,8 +124,8 @@ class ExpenseSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Expense
-        fields = ['id', 'date', 'category', 'category_name', 'vendor_payment', 'paid_to', 'description', 'amount', 'receipt', 'note', 'created_by', 'created_by_detail']
-        read_only_fields = ['id', 'vendor_payment', 'created_by']
+        fields = ['id', 'date', 'category', 'category_name', 'vendor_payment', 'purchase', 'paid_to', 'description', 'amount', 'receipt', 'note', 'created_by', 'created_by_detail']
+        read_only_fields = ['id', 'vendor_payment', 'purchase', 'created_by']
 
     def validate_date(self, value):
         if value > date.today():

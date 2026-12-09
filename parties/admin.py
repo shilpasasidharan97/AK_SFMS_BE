@@ -11,8 +11,8 @@ class VendorAdmin(admin.ModelAdmin):
 
 @admin.register(VendorPayment)
 class VendorPaymentAdmin(admin.ModelAdmin):
-    list_display = ('date', 'vendor', 'amount', 'payment_mode', 'purchase', 'created_by')
-    list_filter = ('date', 'payment_mode', 'vendor')
+    list_display = ('date', 'vendor', 'amount', 'payment_mode', 'add_to_expense', 'purchase', 'created_by')
+    list_filter = ('date', 'payment_mode', 'add_to_expense', 'vendor')
     search_fields = ('vendor__name', 'notes')
 
 

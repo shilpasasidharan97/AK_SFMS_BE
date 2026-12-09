@@ -101,6 +101,7 @@ class VendorSerializer(serializers.ModelSerializer):
 class VendorPaymentSerializer(serializers.ModelSerializer):
     vendor_name = serializers.CharField(source='vendor.name', read_only=True)
     created_by_detail = UserSerializer(source='created_by', read_only=True)
+    add_to_expense = serializers.BooleanField(required=True)
 
     class Meta:
         model = VendorPayment
@@ -112,6 +113,7 @@ class VendorPaymentSerializer(serializers.ModelSerializer):
             'date',
             'amount',
             'payment_mode',
+            'add_to_expense',
             'notes',
             'created_by',
             'created_by_detail',
