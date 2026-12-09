@@ -112,8 +112,26 @@ class Purchase(models.Model):
 
 
 class ExpenseCategory(models.Model):
+    SYSTEM_CODE_CHOICES = (
+        ('SALARIES', 'Salaries'),
+        ('VENDOR_PAYMENTS', 'Vendor Payments'),
+        ('PURCHASES', 'Purchases'),
+        ('RENT', 'Rent'),
+        ('ELECTRICITY', 'Electricity'),
+        ('MISCELLANEOUS', 'Miscellaneous'),
+    )
+    LEDGER_EXCLUDED_SYSTEM_CODES = ('SALARIES', 'VENDOR_PAYMENTS', 'PURCHASES')
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=100, unique=True)
+    system_code = models.CharField(
+        max_length=32,
+        choices=SYSTEM_CODE_CHOICES,
+        unique=True,
+        null=True,
+        blank=True,
+        help_text="Immutable internal key for system-managed categories. Display name can be safely renamed.",
+    )
     is_fixed = models.BooleanField(default=False)
     fixed_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     is_system = models.BooleanField(
@@ -124,6 +142,31 @@ class ExpenseCategory(models.Model):
         default=True,
         help_text="Show this category in the Dashboard Quick Expense dropdown."
     )
+
+    @classmethod
+    def get_system_category(cls, system_code, default_name):
+        """
+        Resolve a system category by its immutable system_code first,
+        falling back to legacy display name (backfilling system_code),
+        or creating it if absent. Safe even after renaming in Super Admin.
+        """
+        cat = cls.objects.filter(system_code=system_code).first()
+        if cat:
+            return cat
+        cat = cls.objects.filter(name__iexact=default_name).first()
+        if cat:
+            if not cat.system_code:
+                cat.system_code = system_code
+                cat.is_system = True
+                cat.save(update_fields=['system_code', 'is_system'])
+            return cat
+        return cls.objects.create(
+            name=default_name,
+            system_code=system_code,
+            is_fixed=False,
+            is_system=True,
+            show_in_quick_expense=False,
+        )
 
     def __str__(self):
         return f"{self.name} ({'Fixed' if self.is_fixed else 'Variable'})"
@@ -187,3 +230,26 @@ class BalanceAdjustment(models.Model):
     def __str__(self):
         action = "Deposit" if self.amount > 0 else "Withdrawal"
         return f"Adjustment {self.date} ({action}): ₹{abs(self.amount)}"
+
+
+class AuditLog(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='audit_logs',
+    )
+    user_name = models.CharField(max_length=150, default='System')
+    user_role = models.CharField(max_length=20, blank=True, default='')
+    action = models.TextField()
+    model_name = models.CharField(max_length=100, db_index=True)
+    object_id = models.CharField(max_length=100, blank=True, default='')
+    timestamp = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-timestamp']
+
+    def __str__(self):
+        return f"[{self.timestamp}] {self.user_name} ({self.model_name}): {self.action}"

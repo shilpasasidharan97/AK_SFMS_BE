@@ -1,9 +1,20 @@
-from datetime import date
+import os
 from decimal import Decimal
+from django.utils import timezone
 from rest_framework import serializers
-from .models import DailyBilling, DailyBillingAuditLog, Purchase, ExpenseCategory, Expense, CashLedger, BalanceAdjustment
+from .models import DailyBilling, DailyBillingAuditLog, Purchase, ExpenseCategory, Expense, CashLedger, BalanceAdjustment, AuditLog
 from .billing_services import compute_billing_day_summary
 from users.serializers import UserSerializer
+
+MAX_RECEIPT_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
+ALLOWED_RECEIPT_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.pdf'}
+
+
+class AuditLogSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AuditLog
+        fields = ['id', 'user', 'user_name', 'user_role', 'action', 'model_name', 'object_id', 'timestamp']
+        read_only_fields = fields
 
 
 class DailyBillingAuditLogSerializer(serializers.ModelSerializer):
@@ -146,7 +157,7 @@ class DailyBillingSerializer(serializers.ModelSerializer):
         return data
 
     def validate_date(self, value):
-        if value > date.today():
+        if value > timezone.localdate():
             raise serializers.ValidationError("Billing date cannot be in the future.")
         return value
 
@@ -288,7 +299,7 @@ class PurchaseSerializer(serializers.ModelSerializer):
         return 'CREDIT'
 
     def validate_date(self, value):
-        if value > date.today():
+        if value > timezone.localdate():
             raise serializers.ValidationError("Purchase date cannot be in the future.")
         return value
 
@@ -334,22 +345,37 @@ class PurchaseSerializer(serializers.ModelSerializer):
 class ExpenseCategorySerializer(serializers.ModelSerializer):
     class Meta:
         model = ExpenseCategory
-        fields = ['id', 'name', 'is_fixed', 'fixed_amount', 'is_system', 'show_in_quick_expense']
-        read_only_fields = ['id', 'is_system', 'show_in_quick_expense']
+        fields = ['id', 'name', 'system_code', 'is_fixed', 'fixed_amount', 'is_system', 'show_in_quick_expense']
+        read_only_fields = ['id', 'system_code', 'is_system', 'show_in_quick_expense']
 
 
 class ExpenseSerializer(serializers.ModelSerializer):
     created_by_detail = UserSerializer(source='created_by', read_only=True)
     category_name = serializers.CharField(source='category.name', read_only=True)
+    category_system_code = serializers.CharField(source='category.system_code', read_only=True)
 
     class Meta:
         model = Expense
-        fields = ['id', 'date', 'category', 'category_name', 'vendor_payment', 'purchase', 'paid_to', 'description', 'amount', 'receipt', 'note', 'created_by', 'created_by_detail']
+        fields = [
+            'id', 'date', 'category', 'category_name', 'category_system_code',
+            'vendor_payment', 'purchase', 'paid_to', 'description', 'amount',
+            'receipt', 'note', 'created_by', 'created_by_detail'
+        ]
         read_only_fields = ['id', 'vendor_payment', 'purchase', 'created_by']
 
     def validate_date(self, value):
-        if value > date.today():
+        if value > timezone.localdate():
             raise serializers.ValidationError("Expense date cannot be in the future.")
+        return value
+
+    def validate_receipt(self, value):
+        if not value:
+            return value
+        if value.size > MAX_RECEIPT_SIZE_BYTES:
+            raise serializers.ValidationError("Receipt file size must be 5 MB or less.")
+        ext = os.path.splitext(getattr(value, 'name', '') or '')[1].lower()
+        if ext not in ALLOWED_RECEIPT_EXTENSIONS:
+            raise serializers.ValidationError("Only JPG, PNG, WEBP, or PDF receipt files are allowed.")
         return value
 
     def validate_amount(self, value):

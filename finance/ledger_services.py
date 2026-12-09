@@ -1,8 +1,8 @@
 from datetime import date as datetime_date, timedelta
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Sum, Q
 from decimal import Decimal
-from .models import CashLedger, DailyBilling, Purchase, Expense, BalanceAdjustment
+from .models import CashLedger, DailyBilling, Purchase, Expense, ExpenseCategory, BalanceAdjustment
 from staff.models import SalaryPayment, AdvanceLoan
 from parties.models import VendorPayment, CustomerSale, CustomerPayment
 
@@ -55,10 +55,14 @@ def update_ledger_for_date(date_obj):
     )
     purchase_total = vendor_paid + adhoc_paid
 
-    # 3. Expenses Total (exclude Salaries, Vendor Payments & Purchases since they are tracked in salary_total / purchase_total)
+    # 3. Expenses Total (exclude Salaries, Vendor Payments & Purchases by immutable system_code / FK links)
     expenses = (
         Expense.objects.filter(date=date_obj)
-        .exclude(category__name__in=['Salaries', 'Vendor Payments', 'Purchases'])
+        .exclude(
+            Q(category__system_code__in=ExpenseCategory.LEDGER_EXCLUDED_SYSTEM_CODES)
+            | Q(vendor_payment__isnull=False)
+            | Q(purchase__isnull=False)
+        )
         .aggregate(total=Sum('amount'))
     )
     expense_total = expenses['total'] if expenses['total'] is not None else Decimal('0.00')

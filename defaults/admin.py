@@ -12,10 +12,11 @@ class DesignationAdmin(admin.ModelAdmin):
 
 @admin.register(DefaultExpenseCategory)
 class DefaultExpenseCategoryAdmin(admin.ModelAdmin):
-    list_display = ('name', 'is_fixed', 'fixed_amount', 'is_system', 'show_in_quick_expense')
-    list_filter = ('is_fixed', 'is_system', 'show_in_quick_expense')
+    list_display = ('name', 'system_code', 'is_fixed', 'fixed_amount', 'is_system', 'show_in_quick_expense')
+    list_filter = ('is_fixed', 'is_system', 'show_in_quick_expense', 'system_code')
     list_editable = ('is_fixed', 'fixed_amount', 'is_system', 'show_in_quick_expense')
-    search_fields = ('name',)
+    readonly_fields = ('system_code',)
+    search_fields = ('name', 'system_code')
 
 
 @admin.register(VendorType)

@@ -1,6 +1,6 @@
 from django.contrib import admin
 from datetime import datetime
-from .models import DailyBilling, DailyBillingAuditLog, Purchase, ExpenseCategory, Expense, CashLedger, BalanceAdjustment
+from .models import DailyBilling, DailyBillingAuditLog, Purchase, ExpenseCategory, Expense, CashLedger, BalanceAdjustment, AuditLog
 
 def parse_localized_date(date_str):
     if not date_str:
@@ -97,3 +97,11 @@ class BalanceAdjustmentAdmin(admin.ModelAdmin):
     list_display = ('date', 'amount', 'reason', 'created_by')
     list_filter = ('date',)
     search_fields = ('reason',)
+
+
+@admin.register(AuditLog)
+class AuditLogAdmin(admin.ModelAdmin):
+    list_display = ('timestamp', 'user_name', 'user_role', 'model_name', 'object_id', 'action')
+    list_filter = ('model_name', 'user_role')
+    search_fields = ('user_name', 'action', 'model_name', 'object_id')
+    readonly_fields = ('id', 'user', 'user_name', 'user_role', 'action', 'model_name', 'object_id', 'timestamp')
