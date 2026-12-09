@@ -6,21 +6,65 @@ from django.conf import settings
 class DailyBilling(models.Model):
     # Use date as primary key as requested (unique daily entry)
     date = models.DateField(primary_key=True, db_index=True)
+    opening_balance = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
     total_bills = models.IntegerField(default=0)
-    cash_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
-    gpay_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
-    grand_total = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    cash_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+    gpay_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+    credit_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+    due_collection = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+    expenses_total = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+    after_12am_cash_sale = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+    grand_total = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
     note = models.TextField(blank=True)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='billing_entries')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def save(self, *args, **kwargs):
-        self.grand_total = self.cash_amount + self.gpay_amount
+        gt = Decimal(str(self.grand_total or 0))
+        gpay = Decimal(str(self.gpay_amount or 0))
+        cash = Decimal(str(self.cash_amount or 0))
+        credit = Decimal(str(self.credit_amount or 0))
+
+        # Backwards compatibility: if grand_total wasn't supplied (e.g. ORM create with cash+gpay), derive it
+        if gt == Decimal('0.00') and (cash > Decimal('0.00') or gpay > Decimal('0.00')):
+            self.grand_total = cash + gpay + credit
+        elif cash + gpay + credit != gt:
+            # Primary rule: Total & GPay are entered -> calculate Cash = Total - GPay - Credit
+            self.cash_amount = max(Decimal('0.00'), gt - gpay - credit)
+
         super().save(*args, **kwargs)
 
     def __str__(self):
         return f"Billing {self.date} - Total: ₹{self.grand_total}"
+
+
+class DailyBillingAuditLog(models.Model):
+    ACTION_CHOICES = (
+        ('CREATED', 'Created'),
+        ('UPDATED', 'Updated'),
+        ('DELETED', 'Deleted'),
+    )
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    billing_date = models.DateField(db_index=True)
+    action = models.CharField(max_length=15, choices=ACTION_CHOICES)
+    changed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='billing_audit_logs',
+    )
+    timestamp = models.DateTimeField(auto_now_add=True)
+    changes = models.JSONField(default=dict)
+    reason = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ['-timestamp']
+
+    def __str__(self):
+        return f"BillingAudit {self.billing_date} ({self.action}) at {self.timestamp}"
 
 
 class Purchase(models.Model):

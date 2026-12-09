@@ -1,28 +1,108 @@
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from django.db import transaction
 from rest_framework import viewsets, status, response, decorators
 from rest_framework.permissions import IsAuthenticated
 from users.permissions import IsOwner, IsManager, IsStaff
 from parties.models import VendorPayment
-from .models import DailyBilling, Purchase, ExpenseCategory, Expense, CashLedger, BalanceAdjustment
+from .models import DailyBilling, DailyBillingAuditLog, Purchase, ExpenseCategory, Expense, CashLedger, BalanceAdjustment
+from .billing_services import compute_billing_day_summary
 from .serializers import (
-    DailyBillingSerializer, PurchaseSerializer, ExpenseCategorySerializer,
-    ExpenseSerializer, CashLedgerSerializer, BalanceAdjustmentSerializer
+    DailyBillingSerializer, DailyBillingAuditLogSerializer, PurchaseSerializer,
+    ExpenseCategorySerializer, ExpenseSerializer, CashLedgerSerializer, BalanceAdjustmentSerializer
 )
+
+BILLING_AUDIT_FIELDS = [
+    'opening_balance',
+    'total_bills',
+    'grand_total',
+    'gpay_amount',
+    'credit_amount',
+    'cash_amount',
+    'due_collection',
+    'expenses_total',
+    'after_12am_cash_sale',
+    'note',
+]
+
+
+def _snapshot_billing(obj):
+    snap = {}
+    for field in BILLING_AUDIT_FIELDS:
+        val = getattr(obj, field, '')
+        snap[field] = str(val) if val is not None else ''
+    return snap
+
 
 class DailyBillingViewSet(viewsets.ModelViewSet):
     queryset = DailyBilling.objects.all().order_by('-date')
     serializer_class = DailyBillingSerializer
 
     def get_permissions(self):
-        if self.action in ['list', 'retrieve', 'create']:
-            return [IsStaff()]
-        # For updates/deletes, check if historical in custom check
+        if self.action == 'destroy':
+            return [IsOwner()]
         return [IsStaff()]
 
+    def create(self, request, *args, **kwargs):
+        raw_date = request.data.get('date')
+        if raw_date and request.user.role != 'OWNER':
+            try:
+                parsed = datetime.strptime(str(raw_date), '%Y-%m-%d').date()
+                if parsed != date.today():
+                    self.permission_denied(
+                        request,
+                        message="Only owners can create billing entries for past or future dates.",
+                    )
+            except ValueError:
+                pass
+        return super().create(request, *args, **kwargs)
+
+    @transaction.atomic
     def perform_create(self, serializer):
-        serializer.save(created_by=self.request.user)
+        billing_date = serializer.validated_data.get('date')
+        if billing_date != date.today() and self.request.user.role != 'OWNER':
+            self.permission_denied(
+                self.request,
+                message="Only owners can create billing entries for past dates.",
+            )
+        instance = serializer.save(created_by=self.request.user)
+        snap = _snapshot_billing(instance)
+        DailyBillingAuditLog.objects.create(
+            billing_date=instance.date,
+            action='CREATED',
+            changed_by=self.request.user,
+            changes={k: {'old': None, 'new': v} for k, v in snap.items()},
+        )
+
+    @transaction.atomic
+    def perform_update(self, serializer):
+        old_snap = _snapshot_billing(serializer.instance)
+        instance = serializer.save()
+        new_snap = _snapshot_billing(instance)
+        diff = {
+            k: {'old': old_snap[k], 'new': new_snap[k]}
+            for k in BILLING_AUDIT_FIELDS
+            if old_snap[k] != new_snap[k]
+        }
+        if diff:
+            DailyBillingAuditLog.objects.create(
+                billing_date=instance.date,
+                action='UPDATED',
+                changed_by=self.request.user,
+                changes=diff,
+            )
+
+    @transaction.atomic
+    def perform_destroy(self, instance):
+        old_snap = _snapshot_billing(instance)
+        billing_date = instance.date
+        instance.delete()
+        DailyBillingAuditLog.objects.create(
+            billing_date=billing_date,
+            action='DELETED',
+            changed_by=self.request.user,
+            changes={k: {'old': v, 'new': None} for k, v in old_snap.items()},
+        )
 
     def check_object_permissions(self, request, obj):
         super().check_object_permissions(request, obj)
@@ -34,6 +114,43 @@ class DailyBillingViewSet(viewsets.ModelViewSet):
                         request,
                         message="Only owners can modify historical billing entries."
                     )
+
+    @decorators.action(detail=False, methods=['get'], url_path='day-summary')
+    def day_summary(self, request):
+        date_str = request.query_params.get('date')
+        if date_str:
+            try:
+                target_date = datetime.strptime(date_str, '%Y-%m-%d').date()
+            except ValueError:
+                return response.Response(
+                    {"detail": "Invalid date format. Use YYYY-MM-DD."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        else:
+            target_date = date.today()
+
+        summary = compute_billing_day_summary(target_date)
+        return response.Response(
+            {
+                'date': target_date.isoformat(),
+                'credit_amount': f"{summary['credit_amount']:.2f}",
+                'due_collection': f"{summary['due_collection']:.2f}",
+                'due_collection_cash': f"{summary['due_collection_cash']:.2f}",
+                'due_collection_digital': f"{summary['due_collection_digital']:.2f}",
+                'expenses_total': f"{summary['expenses_total']:.2f}",
+                'expense_breakdown': summary['expense_breakdown'],
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    @decorators.action(detail=False, methods=['get'], url_path='audit-logs')
+    def audit_logs(self, request):
+        qs = DailyBillingAuditLog.objects.select_related('changed_by').all()
+        date_str = request.query_params.get('date')
+        if date_str:
+            qs = qs.filter(billing_date=date_str)
+        serializer = DailyBillingAuditLogSerializer(qs[:200], many=True)
+        return response.Response(serializer.data, status=status.HTTP_200_OK)
 
 
 class PurchaseViewSet(viewsets.ModelViewSet):

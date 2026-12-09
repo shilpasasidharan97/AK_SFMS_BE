@@ -603,7 +603,7 @@ class CustomerManagementTests(APITestCase):
             created_by=self.owner,
         )
 
-        # 1. Day 1: Full Credit Sale ₹3,000 -> customer owes ₹3,000, CashLedger unchanged
+        # 1. Day 1: Full Credit Sale ₹3,000 (included in ₹10,000 Total Sale -> realized CashLedger billing = ₹7,000)
         sale1_res = self.client.post(
             reverse('customer-sale-list'),
             {
@@ -621,7 +621,8 @@ class CustomerManagementTests(APITestCase):
         self.assertEqual(sale1_res.data['remaining_amount'], '3000.00')
         ledger_1 = CashLedger.objects.get(date=day_1)
         self.assertEqual(ledger_1.customer_receipts_total, Decimal("0.00"))
-        self.assertEqual(ledger_1.closing_balance, Decimal("10000.00"))
+        self.assertEqual(ledger_1.billing_total, Decimal("7000.00"))
+        self.assertEqual(ledger_1.closing_balance, Decimal("7000.00"))
 
         # 2. Day 2: Partial Paid Sale ₹2,000 (₹500 paid upfront, include_in_ledger=False to avoid DailyBilling double-count)
         sale2_res = self.client.post(
@@ -644,7 +645,7 @@ class CustomerManagementTests(APITestCase):
 
         ledger_2 = CashLedger.objects.get(date=day_2)
         self.assertEqual(ledger_2.customer_receipts_total, Decimal("0.00"))
-        self.assertEqual(ledger_2.closing_balance, Decimal("10000.00"))
+        self.assertEqual(ledger_2.closing_balance, Decimal("7000.00"))
 
         customer.refresh_from_db()
         self.assertEqual(customer.total_purchased, Decimal("5000.00"))
@@ -692,7 +693,7 @@ class CustomerManagementTests(APITestCase):
         self.assertEqual(pay_res.status_code, status.HTTP_201_CREATED)
         ledger_3 = CashLedger.objects.get(date=day_3)
         self.assertEqual(ledger_3.customer_receipts_total, Decimal("2500.00"))
-        self.assertEqual(ledger_3.closing_balance, Decimal("12500.00"))
+        self.assertEqual(ledger_3.closing_balance, Decimal("9500.00"))
 
         customer.refresh_from_db()
         self.assertEqual(customer.total_paid, Decimal("3000.00"))
@@ -707,6 +708,6 @@ class CustomerManagementTests(APITestCase):
         self.assertEqual(del_pay.status_code, status.HTTP_204_NO_CONTENT)
         ledger_3.refresh_from_db()
         self.assertEqual(ledger_3.customer_receipts_total, Decimal("0.00"))
-        self.assertEqual(ledger_3.closing_balance, Decimal("10000.00"))
+        self.assertEqual(ledger_3.closing_balance, Decimal("7000.00"))
         customer.refresh_from_db()
         self.assertEqual(customer.remaining_balance, Decimal("4500.00"))
