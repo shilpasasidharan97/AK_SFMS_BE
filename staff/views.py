@@ -6,6 +6,7 @@ from django.utils import timezone
 from rest_framework import viewsets, status, response, decorators, permissions
 from rest_framework.permissions import IsAuthenticated
 from users.permissions import IsOwner, IsManager, IsStaff
+from users.utils import generate_default_password
 from finance.audit_services import record_audit_log
 from .models import StaffProfile, AttendanceRecord, AdvanceLoan, SalarySlip, SalaryPayment
 from .serializers import (
@@ -59,27 +60,30 @@ class StaffProfileViewSet(viewsets.ModelViewSet):
         if CustomUser.objects.filter(username=username).exists():
             username = f"{base_username}_{str(uuid.uuid4())[:4]}"
             
-        # Determine password (first name + 1234)
-        first_name = name.lower().split()[0] if name else "user"
-        first_name = ''.join(c for c in first_name if c.isalnum())
-        password = f"{first_name}1234"
-        
-        email = f"{username}@sfms.com"
-        
+        # Auto-generate initial password (<first_name>12345); stored ONLY as one-way PBKDF2 hash
+        password = generate_default_password(name)
+
         with transaction.atomic():
-            # Create user
+            # Create user linked to designation & derived access role
             user = CustomUser.objects.create_user(
                 username=username,
-                email=email,
+                email=None,
                 name=name,
                 role=role,
-                is_active=True
+                designation=designation,
+                is_active=True,
             )
             user.set_password(password)
             user.save()
-            
+
             # Save staff profile linked to this user
-            serializer.save(user=user)
+            profile = serializer.save(user=user)
+            record_audit_log(
+                self.request.user,
+                f"Added staff member {profile.name} ({profile.designation.name if profile.designation else role}) with login @{username}",
+                'StaffProfile',
+                profile.id,
+            )
 
     def perform_update(self, serializer):
         with transaction.atomic():
@@ -88,10 +92,17 @@ class StaffProfileViewSet(viewsets.ModelViewSet):
                 user = profile.user
                 user.is_active = profile.is_active
                 user.name = profile.name
-                # Keep user role synced with Designation.default_role unless user is OWNER
+                # Keep user designation and role synced unless user is OWNER
                 if user.role != 'OWNER' and profile.designation:
+                    user.designation = profile.designation
                     user.role = profile.designation.default_role
                 user.save()
+            record_audit_log(
+                self.request.user,
+                f"Updated staff profile: {profile.name}",
+                'StaffProfile',
+                profile.id,
+            )
 
     def perform_destroy(self, instance):
         with transaction.atomic():
