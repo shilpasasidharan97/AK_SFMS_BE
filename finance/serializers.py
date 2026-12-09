@@ -143,7 +143,7 @@ class CashLedgerSerializer(serializers.ModelSerializer):
     class Meta:
         model = CashLedger
         fields = '__all__'
-        read_only_fields = ['date', 'opening_balance', 'billing_total', 'purchase_total', 'expense_total', 'salary_total', 'adjustments_total', 'closing_balance']
+        read_only_fields = ['date', 'opening_balance', 'billing_total', 'customer_receipts_total', 'purchase_total', 'expense_total', 'salary_total', 'adjustments_total', 'closing_balance']
 
 
 class BalanceAdjustmentSerializer(serializers.ModelSerializer):

@@ -4,7 +4,7 @@ from django.db.models import Sum
 from decimal import Decimal
 from .models import CashLedger, DailyBilling, Purchase, Expense, BalanceAdjustment
 from staff.models import SalaryPayment, AdvanceLoan
-from parties.models import VendorPayment
+from parties.models import VendorPayment, CustomerPayment
 
 def get_previous_ledger_closing_balance(date_obj):
     """
@@ -25,6 +25,13 @@ def update_ledger_for_date(date_obj):
     # 1. Billing Total
     billing = DailyBilling.objects.filter(date=date_obj).first()
     billing_total = billing.grand_total if billing else Decimal('0.00')
+
+    # 1b. Customer Credit Receipts Total (only payments marked include_in_ledger=True so counter sales aren't double-counted)
+    customer_receipts_total = (
+        CustomerPayment.objects.filter(date=date_obj, include_in_ledger=True)
+        .aggregate(total=Sum('amount'))['total']
+        or Decimal('0.00')
+    )
 
     # 2. Purchases Outflow Total (actual cash/digital payouts: vendor payments + non-credit ad-hoc purchases)
     vendor_paid = VendorPayment.objects.filter(date=date_obj).aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
@@ -63,7 +70,15 @@ def update_ledger_for_date(date_obj):
     opening_balance = get_previous_ledger_closing_balance(date_obj)
 
     # Compute closing balance
-    closing_balance = opening_balance + billing_total - purchase_total - expense_total - salary_total + adjustments_total
+    closing_balance = (
+        opening_balance
+        + billing_total
+        + customer_receipts_total
+        - purchase_total
+        - expense_total
+        - salary_total
+        + adjustments_total
+    )
 
     # Update or create Ledger
     ledger, created = CashLedger.objects.update_or_create(
@@ -71,6 +86,7 @@ def update_ledger_for_date(date_obj):
         defaults={
             'opening_balance': opening_balance,
             'billing_total': billing_total,
+            'customer_receipts_total': customer_receipts_total,
             'purchase_total': purchase_total,
             'expense_total': expense_total,
             'salary_total': salary_total,
@@ -99,7 +115,8 @@ def cascade_ledger_from(start_date_obj):
         
         # Calculate new closing balance
         new_closing = (prev_closing + 
-                       ledger.billing_total - 
+                       ledger.billing_total + 
+                       ledger.customer_receipts_total - 
                        ledger.purchase_total - 
                        ledger.expense_total - 
                        ledger.salary_total + 

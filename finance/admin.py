@@ -81,9 +81,9 @@ class ExpenseAdmin(admin.ModelAdmin):
 
 @admin.register(CashLedger)
 class CashLedgerAdmin(DatePrimaryKeyAdminMixin, admin.ModelAdmin):
-    list_display = ('date', 'opening_balance', 'billing_total', 'purchase_total', 'expense_total', 'salary_total', 'adjustments_total', 'closing_balance')
+    list_display = ('date', 'opening_balance', 'billing_total', 'customer_receipts_total', 'purchase_total', 'expense_total', 'salary_total', 'adjustments_total', 'closing_balance')
     list_filter = ('date',)
-    readonly_fields = ('date', 'opening_balance', 'billing_total', 'purchase_total', 'expense_total', 'salary_total', 'adjustments_total', 'closing_balance')
+    readonly_fields = ('date', 'opening_balance', 'billing_total', 'customer_receipts_total', 'purchase_total', 'expense_total', 'salary_total', 'adjustments_total', 'closing_balance')
 
 @admin.register(BalanceAdjustment)
 class BalanceAdjustmentAdmin(admin.ModelAdmin):

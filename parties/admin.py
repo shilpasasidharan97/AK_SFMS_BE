@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import Vendor, VendorPayment
+from .models import Vendor, VendorPayment, Customer, CustomerSale, CustomerPayment
 
 
 @admin.register(Vendor)
@@ -14,3 +14,24 @@ class VendorPaymentAdmin(admin.ModelAdmin):
     list_display = ('date', 'vendor', 'amount', 'payment_mode', 'purchase', 'created_by')
     list_filter = ('date', 'payment_mode', 'vendor')
     search_fields = ('vendor__name', 'notes')
+
+
+@admin.register(Customer)
+class CustomerAdmin(admin.ModelAdmin):
+    list_display = ('name', 'phone', 'is_active', 'total_purchased', 'total_paid', 'remaining_balance')
+    list_filter = ('is_active',)
+    search_fields = ('name', 'phone', 'address')
+
+
+@admin.register(CustomerSale)
+class CustomerSaleAdmin(admin.ModelAdmin):
+    list_display = ('date', 'customer', 'total_amount', 'amount_paid', 'payment_mode', 'created_by')
+    list_filter = ('date', 'payment_mode', 'customer')
+    search_fields = ('customer__name', 'description', 'notes')
+
+
+@admin.register(CustomerPayment)
+class CustomerPaymentAdmin(admin.ModelAdmin):
+    list_display = ('date', 'customer', 'amount', 'payment_mode', 'include_in_ledger', 'sale', 'created_by')
+    list_filter = ('date', 'payment_mode', 'include_in_ledger', 'customer')
+    search_fields = ('customer__name', 'notes')
