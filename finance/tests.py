@@ -879,3 +879,143 @@ class AdminDatePrimaryKeyTests(APITestCase):
         # Verify the dates were converted to YYYY-MM-DD
         self.assertEqual(request.POST.getlist('_selected_action'), ['2026-05-15', '2026-06-11'])
 
+
+class OwnerNotificationTests(APITestCase):
+    def setUp(self):
+        self.owner1 = User.objects.create_user(
+            username='owner_one', email='o1@ak.test', password='password123', name='Owner One', role='OWNER'
+        )
+        self.owner2 = User.objects.create_user(
+            username='owner_two', email='o2@ak.test', password='password123', name='Owner Two', role='OWNER'
+        )
+        self.manager = User.objects.create_user(
+            username='mgr_one', email='m1@ak.test', password='password123', name='Manager One', role='MANAGER'
+        )
+        self.staff = User.objects.create_user(
+            username='staff_one', email='s1@ak.test', password='password123', name='Staff One', role='STAFF'
+        )
+        self.cat = ExpenseCategory.objects.create(name='Utilities', is_fixed=False)
+
+    def test_cross_owner_and_staff_notifications_with_independent_seen_state(self):
+        from django.utils import timezone
+
+        today_str = timezone.localdate().isoformat()
+
+        # 1. Manager adds an expense -> BOTH Owner 1 and Owner 2 receive unread notification
+        self.client.force_authenticate(user=self.manager)
+        exp_res = self.client.post(
+            reverse('expense-list'),
+            {'date': today_str, 'category': str(self.cat.id), 'paid_to': 'KSEB', 'amount': '800.00'},
+            format='json',
+        )
+        self.assertEqual(exp_res.status_code, status.HTTP_201_CREATED)
+
+        # Non-owners are strictly forbidden from accessing notifications
+        self.assertEqual(self.client.get(reverse('notification-list')).status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.get(reverse('notification-unread-count')).status_code, status.HTTP_403_FORBIDDEN)
+        self.client.force_authenticate(user=self.staff)
+        self.assertEqual(self.client.get(reverse('notification-list')).status_code, status.HTTP_403_FORBIDDEN)
+
+        # Owner 1 sees 1 unread notification with structured details.fields
+        self.client.force_authenticate(user=self.owner1)
+        o1_list = self.client.get(reverse('notification-list'))
+        self.assertEqual(o1_list.status_code, status.HTTP_200_OK)
+        self.assertEqual(o1_list.data['unread_count'], 1)
+        self.assertEqual(len(o1_list.data['results']), 1)
+        first_item = o1_list.data['results'][0]
+        o1_receipt_id = first_item['id']
+        self.assertIn('fields', first_item.get('details', {}))
+        self.assertEqual(first_item['details']['fields'].get('Paid To'), 'KSEB')
+        self.assertEqual(first_item['details']['fields'].get('Amount'), '₹800.00')
+
+        # Owner 2 ALSO sees 1 unread notification
+        self.client.force_authenticate(user=self.owner2)
+        o2_count = self.client.get(reverse('notification-unread-count'))
+        self.assertEqual(o2_count.data['unread_count'], 1)
+
+        # 2. Owner 1 marks that notification as seen -> Owner 1 has 0 unread, Owner 2 STILL has 1 unread!
+        self.client.force_authenticate(user=self.owner1)
+        mark_res = self.client.post(reverse('notification-mark-read', args=[o1_receipt_id]))
+        self.assertEqual(mark_res.status_code, status.HTTP_200_OK)
+        self.assertTrue(mark_res.data['is_read'])
+        self.assertEqual(mark_res.data['unread_count'], 0)
+
+        self.client.force_authenticate(user=self.owner2)
+        o2_after = self.client.get(reverse('notification-list'))
+        self.assertEqual(o2_after.data['unread_count'], 1)
+        self.assertFalse(o2_after.data['results'][0]['is_read'])
+
+        # 2b. Owner 1 updates the expense -> Owner 2 gets UPDATED notification with exact Old -> New diff!
+        self.client.force_authenticate(user=self.owner1)
+        upd_res = self.client.patch(
+            reverse('expense-detail', args=[exp_res.data['id']]),
+            {'amount': '950.00', 'paid_to': 'KSEB Bill'},
+            format='json',
+        )
+        self.assertEqual(upd_res.status_code, status.HTTP_200_OK)
+
+        self.client.force_authenticate(user=self.owner2)
+        o2_upd = self.client.get(reverse('notification-list'))
+        self.assertEqual(o2_upd.data['unread_count'], 2)
+        upd_notif = o2_upd.data['results'][0]
+        self.assertEqual(upd_notif['action_type'], 'UPDATED')
+        changes = upd_notif.get('details', {}).get('changes', {})
+        self.assertEqual(changes.get('Amount'), {'old': '₹800.00', 'new': '₹950.00'})
+        self.assertEqual(changes.get('Paid To'), {'old': 'KSEB', 'new': 'KSEB Bill'})
+
+        # 3. Owner 1 deletes the expense -> ONLY Owner 2 gets notified (Owner 1 does NOT notify self!)
+        self.client.force_authenticate(user=self.owner1)
+        del_res = self.client.delete(reverse('expense-detail', args=[exp_res.data['id']]))
+        self.assertEqual(del_res.status_code, status.HTTP_204_NO_CONTENT)
+
+        self.assertEqual(self.client.get(reverse('notification-unread-count')).data['unread_count'], 0)
+
+        self.client.force_authenticate(user=self.owner2)
+        o2_list2 = self.client.get(reverse('notification-list'))
+        self.assertEqual(o2_list2.data['unread_count'], 3)
+        self.assertEqual(o2_list2.data['results'][0]['action_type'], 'DELETED')
+        self.assertEqual(o2_list2.data['results'][0]['actor_name'], 'Owner One')
+
+        # 4. Owner 2 marks all read -> unread_count becomes 0
+        mark_all = self.client.post(reverse('notification-mark-all-read'))
+        self.assertEqual(mark_all.status_code, status.HTTP_200_OK)
+        self.assertEqual(mark_all.data['marked_count'], 3)
+        self.assertEqual(mark_all.data['unread_count'], 0)
+
+    def test_owner_push_token_registration_and_permissions(self):
+        from finance.models import DevicePushToken
+
+        # Non-owners cannot register push tokens
+        self.client.force_authenticate(user=self.manager)
+        r_forbid = self.client.post(
+            reverse('notification-register-device'),
+            {'token': 'ExponentPushToken[mgr-blocked]', 'platform': 'android'},
+            format='json',
+        )
+        self.assertEqual(r_forbid.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Owner registers and unregisters push token cleanly
+        self.client.force_authenticate(user=self.owner1)
+        r_reg = self.client.post(
+            reverse('notification-register-device'),
+            {'token': 'ExponentPushToken[owner-device-1]', 'platform': 'android', 'device_name': 'Pixel'},
+            format='json',
+        )
+        self.assertEqual(r_reg.status_code, status.HTTP_200_OK)
+        self.assertTrue(
+            DevicePushToken.objects.filter(
+                user=self.owner1, token='ExponentPushToken[owner-device-1]', is_active=True
+            ).exists()
+        )
+
+        r_unreg = self.client.post(
+            reverse('notification-unregister-device'),
+            {'token': 'ExponentPushToken[owner-device-1]'},
+            format='json',
+        )
+        self.assertEqual(r_unreg.status_code, status.HTTP_200_OK)
+        self.assertFalse(
+            DevicePushToken.objects.get(token='ExponentPushToken[owner-device-1]').is_active
+        )
+
+

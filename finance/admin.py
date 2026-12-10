@@ -1,7 +1,11 @@
 from django.contrib import admin
 from datetime import datetime
 from unfold.admin import ModelAdmin
-from .models import DailyBilling, DailyBillingAuditLog, Purchase, ExpenseCategory, Expense, CashLedger, BalanceAdjustment, AuditLog
+from .models import (
+    DailyBilling, DailyBillingAuditLog, Purchase, ExpenseCategory, Expense,
+    CashLedger, BalanceAdjustment, AuditLog, Notification, NotificationReceipt,
+    DevicePushToken,
+)
 
 def parse_localized_date(date_str):
     if not date_str:
@@ -113,3 +117,29 @@ class AuditLogAdmin(ModelAdmin):
     list_filter = ('model_name', 'user_role')
     search_fields = ('user_name', 'action', 'model_name', 'object_id')
     readonly_fields = ('id', 'user', 'user_name', 'user_role', 'action', 'model_name', 'object_id', 'timestamp')
+
+
+@admin.register(Notification)
+class NotificationAdmin(ModelAdmin):
+    compressed_fields = True
+    list_display = ('created_at', 'module', 'action_type', 'title', 'actor_name', 'actor_role')
+    list_filter = ('module', 'action_type', 'actor_role')
+    search_fields = ('title', 'message', 'actor_name')
+    readonly_fields = ('id', 'actor', 'actor_name', 'actor_role', 'actor_designation', 'action_type', 'module', 'title', 'message', 'object_id', 'created_at')
+
+
+@admin.register(NotificationReceipt)
+class NotificationReceiptAdmin(ModelAdmin):
+    compressed_fields = True
+    list_display = ('recipient', 'notification', 'is_read', 'read_at')
+    list_filter = ('is_read', 'recipient', 'notification__module')
+    search_fields = ('recipient__username', 'notification__title', 'notification__message')
+    readonly_fields = ('id', 'notification', 'recipient', 'is_read', 'read_at')
+
+
+@admin.register(DevicePushToken)
+class DevicePushTokenAdmin(ModelAdmin):
+    compressed_fields = True
+    list_display = ('user', 'platform', 'is_active', 'updated_at')
+    list_filter = ('platform', 'is_active')
+    search_fields = ('user__username', 'token')

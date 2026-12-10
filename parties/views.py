@@ -6,6 +6,7 @@ from rest_framework import viewsets, status, response
 from users.permissions import IsOwner, IsManager
 from finance.ledger_services import cascade_ledger_from
 from finance.audit_services import record_audit_log
+from finance.notification_services import build_field_diff
 from .models import Vendor, VendorPayment, Customer, CustomerSale, CustomerPayment
 from .serializers import (
     VendorSerializer,
@@ -27,10 +28,30 @@ class VendorViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         vendor = serializer.save()
-        record_audit_log(self.request.user, f"Added vendor: {vendor.name}", 'Vendor', vendor.id)
+        record_audit_log(
+            self.request.user,
+            f"Added vendor: {vendor.name}",
+            'Vendor',
+            vendor.id,
+            details={'fields': {'Name': vendor.name, 'Phone': vendor.phone, 'Type': vendor.vendor_type.name if vendor.vendor_type_id else '—', 'Company': vendor.company_name or '—'}},
+        )
+
+    def perform_update(self, serializer):
+        old = serializer.instance
+        before = {'Name': old.name, 'Phone': old.phone, 'Company': old.company_name or '—', 'Active': 'Yes' if old.is_active else 'No'}
+        vendor = serializer.save()
+        after = {'Name': vendor.name, 'Phone': vendor.phone, 'Company': vendor.company_name or '—', 'Active': 'Yes' if vendor.is_active else 'No'}
+        record_audit_log(
+            self.request.user,
+            f"Updated vendor: {vendor.name}",
+            'Vendor',
+            vendor.id,
+            details=build_field_diff(before, after),
+        )
 
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
+        vid, vname = instance.id, instance.name
         try:
             self.perform_destroy(instance)
         except ProtectedError:
@@ -38,6 +59,7 @@ class VendorViewSet(viewsets.ModelViewSet):
                 {"detail": "Cannot delete vendor with existing purchases or payments. Deactivate the vendor instead."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        record_audit_log(request.user, f"Deleted vendor: {vname}", 'Vendor', vid)
         return response.Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -73,6 +95,16 @@ class VendorPaymentViewSet(viewsets.ModelViewSet):
             f"Recorded payment to vendor {payment.vendor.name} (₹{payment.amount}, {payment.get_payment_mode_display()})",
             'VendorPayment',
             payment.id,
+            details={
+                'fields': {
+                    'Date': str(payment.date),
+                    'Vendor': payment.vendor.name,
+                    'Amount': f"₹{payment.amount}",
+                    'Mode': payment.get_payment_mode_display(),
+                    'Added to Expense': 'Yes' if payment.add_to_expense else 'No',
+                    'Notes': payment.notes or '—',
+                }
+            },
         )
 
     @transaction.atomic
@@ -93,6 +125,22 @@ class VendorPaymentViewSet(viewsets.ModelViewSet):
 
         if old_date != payment.date:
             cascade_ledger_from(min(old_date, payment.date))
+        record_audit_log(
+            self.request.user,
+            f"Updated payment to vendor {payment.vendor.name} (₹{payment.amount})",
+            'VendorPayment',
+            payment.id,
+        )
+
+    def perform_destroy(self, instance):
+        pid, vname, amt = instance.id, instance.vendor.name, instance.amount
+        instance.delete()
+        record_audit_log(
+            self.request.user,
+            f"Deleted payment to vendor {vname} (₹{amt})",
+            'VendorPayment',
+            pid,
+        )
 
 
 class CustomerViewSet(viewsets.ModelViewSet):
@@ -106,10 +154,30 @@ class CustomerViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         customer = serializer.save()
-        record_audit_log(self.request.user, f"Added customer: {customer.name}", 'Customer', customer.id)
+        record_audit_log(
+            self.request.user,
+            f"Added customer: {customer.name}",
+            'Customer',
+            customer.id,
+            details={'fields': {'Name': customer.name, 'Phone': customer.phone, 'Address': customer.address or '—'}},
+        )
+
+    def perform_update(self, serializer):
+        old = serializer.instance
+        before = {'Name': old.name, 'Phone': old.phone, 'Address': old.address or '—', 'Active': 'Yes' if old.is_active else 'No'}
+        customer = serializer.save()
+        after = {'Name': customer.name, 'Phone': customer.phone, 'Address': customer.address or '—', 'Active': 'Yes' if customer.is_active else 'No'}
+        record_audit_log(
+            self.request.user,
+            f"Updated customer: {customer.name}",
+            'Customer',
+            customer.id,
+            details=build_field_diff(before, after),
+        )
 
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
+        cid, cname = instance.id, instance.name
         try:
             self.perform_destroy(instance)
         except ProtectedError:
@@ -117,6 +185,7 @@ class CustomerViewSet(viewsets.ModelViewSet):
                 {"detail": "Cannot delete customer with existing purchases or payments. Deactivate the customer instead."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        record_audit_log(request.user, f"Deleted customer: {cname}", 'Customer', cid)
         return response.Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -173,6 +242,35 @@ class CustomerSaleViewSet(viewsets.ModelViewSet):
             f"Logged sale for customer {customer.name}: {sale.description} (₹{sale.total_amount})",
             'CustomerSale',
             sale.id,
+            details={
+                'fields': {
+                    'Date': str(sale.date),
+                    'Customer': customer.name,
+                    'Description': sale.description,
+                    'Total Amount': f"₹{sale.total_amount}",
+                    'Paid Now': f"₹{sale.amount_paid}",
+                    'Mode': sale.payment_mode,
+                }
+            },
+        )
+
+    def perform_update(self, serializer):
+        sale = serializer.save()
+        record_audit_log(
+            self.request.user,
+            f"Updated sale for customer {sale.customer.name}: {sale.description} (₹{sale.total_amount})",
+            'CustomerSale',
+            sale.id,
+        )
+
+    def perform_destroy(self, instance):
+        sid, cname, desc, amt = instance.id, instance.customer.name, instance.description, instance.total_amount
+        instance.delete()
+        record_audit_log(
+            self.request.user,
+            f"Deleted sale for customer {cname}: {desc} (₹{amt})",
+            'CustomerSale',
+            sid,
         )
 
 
@@ -208,6 +306,16 @@ class CustomerPaymentViewSet(viewsets.ModelViewSet):
             f"Recorded payment from customer {payment.customer.name} (₹{payment.amount}, {payment.get_payment_mode_display()})",
             'CustomerPayment',
             payment.id,
+            details={
+                'fields': {
+                    'Date': str(payment.date),
+                    'Customer': payment.customer.name,
+                    'Amount': f"₹{payment.amount}",
+                    'Mode': payment.get_payment_mode_display(),
+                    'In Ledger': 'Yes' if payment.include_in_ledger else 'No',
+                    'Notes': payment.notes or '—',
+                }
+            },
         )
 
     @transaction.atomic
@@ -227,3 +335,19 @@ class CustomerPaymentViewSet(viewsets.ModelViewSet):
 
         if old_date != payment.date:
             cascade_ledger_from(min(old_date, payment.date))
+        record_audit_log(
+            self.request.user,
+            f"Updated payment from customer {payment.customer.name} (₹{payment.amount})",
+            'CustomerPayment',
+            payment.id,
+        )
+
+    def perform_destroy(self, instance):
+        pid, cname, amt = instance.id, instance.customer.name, instance.amount
+        instance.delete()
+        record_audit_log(
+            self.request.user,
+            f"Deleted payment from customer {cname} (₹{amt})",
+            'CustomerPayment',
+            pid,
+        )

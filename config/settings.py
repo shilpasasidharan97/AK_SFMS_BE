@@ -298,6 +298,11 @@ UNFOLD = {
                         'icon': 'fact_check',
                         'link': reverse_lazy('admin:finance_auditlog_changelist'),
                     },
+                    {
+                        'title': 'Owner Notifications',
+                        'icon': 'notifications',
+                        'link': reverse_lazy('admin:finance_notification_changelist'),
+                    },
                 ],
             },
             {

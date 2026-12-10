@@ -12,9 +12,13 @@ from parties.models import VendorPayment, CustomerSale, CustomerPayment
 from staff.models import SalarySlip
 from notes.models import NoticeNote
 from notes.serializers import NoticeNoteSerializer
-from .models import DailyBilling, DailyBillingAuditLog, Purchase, ExpenseCategory, Expense, CashLedger, BalanceAdjustment, AuditLog
+from .models import (
+    DailyBilling, DailyBillingAuditLog, Purchase, ExpenseCategory, Expense,
+    CashLedger, BalanceAdjustment, AuditLog, NotificationReceipt, DevicePushToken,
+)
 from .billing_services import compute_billing_day_summary
 from .audit_services import record_audit_log
+from .notification_services import build_field_diff
 from .report_services import (
     compute_daily_report,
     compute_weekly_report,
@@ -24,7 +28,7 @@ from .report_services import (
 from .serializers import (
     DailyBillingSerializer, DailyBillingAuditLogSerializer, PurchaseSerializer,
     ExpenseCategorySerializer, ExpenseSerializer, CashLedgerSerializer, BalanceAdjustmentSerializer,
-    AuditLogSerializer,
+    AuditLogSerializer, NotificationReceiptSerializer,
 )
 
 BILLING_AUDIT_FIELDS = [
@@ -41,12 +45,34 @@ BILLING_AUDIT_FIELDS = [
 ]
 
 
+BILLING_FIELD_LABELS = {
+    'opening_balance': 'Opening Balance',
+    'total_bills': 'No. of Bills',
+    'grand_total': 'Total Sale',
+    'gpay_amount': 'GPay Amount',
+    'credit_amount': 'Credit Amount',
+    'cash_amount': 'Cash Amount',
+    'due_collection': 'Due Collection',
+    'expenses_total': 'Expenses Total',
+    'after_12am_cash_sale': 'After 12 AM Cash',
+    'note': 'Note',
+}
+
+
 def _snapshot_billing(obj):
     snap = {}
     for field in BILLING_AUDIT_FIELDS:
         val = getattr(obj, field, '')
         snap[field] = str(val) if val is not None else ''
     return snap
+
+
+def _labeled_billing(snap, billing_date):
+    out = {'Date': str(billing_date)}
+    for k, v in snap.items():
+        if v != '':
+            out[BILLING_FIELD_LABELS.get(k, k)] = v
+    return out
 
 
 class DailyBillingViewSet(viewsets.ModelViewSet):
@@ -93,6 +119,7 @@ class DailyBillingViewSet(viewsets.ModelViewSet):
             f"Created billing entry for {instance.date} (Total: ₹{instance.grand_total})",
             'DailyBilling',
             instance.date.isoformat(),
+            details={'fields': _labeled_billing(snap, instance.date)},
         )
 
     @transaction.atomic
@@ -112,11 +139,16 @@ class DailyBillingViewSet(viewsets.ModelViewSet):
                 changed_by=self.request.user,
                 changes=diff,
             )
+            labeled_diff = {
+                BILLING_FIELD_LABELS.get(k, k): v
+                for k, v in diff.items()
+            }
             record_audit_log(
                 self.request.user,
                 f"Updated billing entry for {instance.date} (Total: ₹{instance.grand_total})",
                 'DailyBilling',
                 instance.date.isoformat(),
+                details={'changes': labeled_diff, 'fields': _labeled_billing(new_snap, instance.date)},
             )
 
     @transaction.atomic
@@ -135,6 +167,7 @@ class DailyBillingViewSet(viewsets.ModelViewSet):
             f"Deleted billing entry for {billing_date}",
             'DailyBilling',
             billing_date.isoformat(),
+            details={'fields': _labeled_billing(old_snap, billing_date)},
         )
 
     def check_object_permissions(self, request, obj):
@@ -257,18 +290,65 @@ class PurchaseViewSet(viewsets.ModelViewSet):
             f"Logged {purchase.type} purchase from {source_label} (₹{purchase.amount})",
             'Purchase',
             purchase.id,
+            details={
+                'fields': {
+                    'Date': str(purchase.date),
+                    'Type': purchase.type,
+                    'Supplier / Vendor': source_label,
+                    'Description': purchase.description,
+                    'Total Amount': f"₹{purchase.amount}",
+                    'Paid Now': f"₹{purchase.amount_paid}",
+                    'Payment Mode': purchase.payment_mode,
+                    'Added to Expense': 'Yes' if purchase.add_to_expense else 'No',
+                }
+            },
+        )
+
+    def perform_update(self, serializer):
+        old_obj = serializer.instance
+        before = {
+            'Date': str(old_obj.date),
+            'Description': old_obj.description,
+            'Total Amount': f"₹{old_obj.amount}",
+            'Payment Mode': old_obj.payment_mode,
+            'Added to Expense': 'Yes' if old_obj.add_to_expense else 'No',
+        }
+        purchase = serializer.save()
+        after = {
+            'Date': str(purchase.date),
+            'Description': purchase.description,
+            'Total Amount': f"₹{purchase.amount}",
+            'Payment Mode': purchase.payment_mode,
+            'Added to Expense': 'Yes' if purchase.add_to_expense else 'No',
+        }
+        source_label = purchase.vendor.name if purchase.vendor_id else (purchase.supplier_name or purchase.purchased_from or 'Purchase')
+        record_audit_log(
+            self.request.user,
+            f"Updated purchase from {source_label}: {purchase.description} (₹{purchase.amount})",
+            'Purchase',
+            purchase.id,
+            details=build_field_diff(before, after),
         )
 
     def perform_destroy(self, instance):
         pid = instance.id
         desc = instance.description
         amt = instance.amount
+        snap = {
+            'Date': str(instance.date),
+            'Type': instance.type,
+            'Description': desc,
+            'Total Amount': f"₹{amt}",
+            'Paid Amount': f"₹{instance.amount_paid}",
+            'Payment Mode': instance.payment_mode,
+        }
         instance.delete()
         record_audit_log(
             self.request.user,
             f"Deleted purchase entry: {desc} (₹{amt})",
             'Purchase',
             pid,
+            details={'fields': snap},
         )
 
 
@@ -285,6 +365,10 @@ class ExpenseCategoryViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         cat = serializer.save()
         record_audit_log(self.request.user, f"Added expense category: {cat.name}", 'ExpenseCategory', cat.id)
+
+    def perform_update(self, serializer):
+        cat = serializer.save()
+        record_audit_log(self.request.user, f"Updated expense category: {cat.name}", 'ExpenseCategory', cat.id)
 
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
@@ -317,6 +401,40 @@ class ExpenseViewSet(viewsets.ModelViewSet):
             f"Added expense in {exp.category.name} for {exp.paid_to} (₹{exp.amount})",
             'Expense',
             exp.id,
+            details={
+                'fields': {
+                    'Date': str(exp.date),
+                    'Category': exp.category.name,
+                    'Paid To': exp.paid_to,
+                    'Amount': f"₹{exp.amount}",
+                    'Description': exp.description or '—',
+                }
+            },
+        )
+
+    def perform_update(self, serializer):
+        old_obj = serializer.instance
+        before = {
+            'Date': str(old_obj.date),
+            'Category': old_obj.category.name,
+            'Paid To': old_obj.paid_to,
+            'Amount': f"₹{old_obj.amount}",
+            'Description': old_obj.description or '—',
+        }
+        exp = serializer.save()
+        after = {
+            'Date': str(exp.date),
+            'Category': exp.category.name,
+            'Paid To': exp.paid_to,
+            'Amount': f"₹{exp.amount}",
+            'Description': exp.description or '—',
+        }
+        record_audit_log(
+            self.request.user,
+            f"Updated expense in {exp.category.name} for {exp.paid_to} (₹{exp.amount})",
+            'Expense',
+            exp.id,
+            details=build_field_diff(before, after),
         )
 
     def destroy(self, request, *args, **kwargs):
@@ -332,8 +450,21 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         eid, cat_name, amt = instance.id, instance.category.name, instance.amount
+        snap = {
+            'Date': str(instance.date),
+            'Category': cat_name,
+            'Paid To': instance.paid_to,
+            'Amount': f"₹{amt}",
+            'Description': instance.description or '—',
+        }
         res = super().destroy(request, *args, **kwargs)
-        record_audit_log(request.user, f"Deleted expense in {cat_name} (₹{amt})", 'Expense', eid)
+        record_audit_log(
+            request.user,
+            f"Deleted expense in {cat_name} (₹{amt})",
+            'Expense',
+            eid,
+            details={'fields': snap},
+        )
         return res
 
 
@@ -358,6 +489,134 @@ class BalanceAdjustmentViewSet(viewsets.ModelViewSet):
             'BalanceAdjustment',
             adj.id,
         )
+
+    def perform_update(self, serializer):
+        adj = serializer.save()
+        record_audit_log(
+            self.request.user,
+            f"Updated cash adjustment on {adj.date}: ₹{adj.amount} ({adj.reason})",
+            'BalanceAdjustment',
+            adj.id,
+        )
+
+    def perform_destroy(self, instance):
+        aid, dt, amt, reason = instance.id, instance.date, instance.amount, instance.reason
+        instance.delete()
+        record_audit_log(
+            self.request.user,
+            f"Deleted cash adjustment on {dt}: ₹{amt} ({reason})",
+            'BalanceAdjustment',
+            aid,
+        )
+
+
+class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
+    """
+    Owner-only notifications endpoint with independent per-owner read/seen tracking.
+    Non-owner roles receive 403 Forbidden.
+    """
+    serializer_class = NotificationReceiptSerializer
+    permission_classes = [IsOwner]
+
+    def get_queryset(self):
+        return (
+            NotificationReceipt.objects
+            .select_related('notification', 'notification__actor')
+            .filter(recipient=self.request.user)
+            .order_by('-notification__created_at')
+        )
+
+    def list(self, request, *args, **kwargs):
+        base_qs = self.get_queryset()
+        unread_count = base_qs.filter(is_read=False).count()
+
+        qs = base_qs
+        if request.query_params.get('unread_only') in ('1', 'true', 'True'):
+            qs = qs.filter(is_read=False)
+        module_filter = request.query_params.get('module')
+        if module_filter:
+            qs = qs.filter(notification__module=module_filter)
+
+        try:
+            limit = int(request.query_params.get('limit', 100))
+        except ValueError:
+            limit = 100
+        limit = max(1, min(limit, 300))
+
+        serializer = self.get_serializer(qs[:limit], many=True)
+        return response.Response(
+            {
+                'unread_count': unread_count,
+                'results': serializer.data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    @decorators.action(detail=False, methods=['get'], url_path='unread-count')
+    def unread_count(self, request):
+        unread_qs = self.get_queryset().filter(is_read=False)
+        count = unread_qs.count()
+        latest_receipt = unread_qs.first()
+        latest_data = self.get_serializer(latest_receipt).data if latest_receipt else None
+        return response.Response(
+            {'unread_count': count, 'latest': latest_data},
+            status=status.HTTP_200_OK,
+        )
+
+    @decorators.action(detail=True, methods=['post'], url_path='mark-read')
+    def mark_read(self, request, pk=None):
+        receipt = self.get_object()
+        if not receipt.is_read:
+            receipt.is_read = True
+            receipt.read_at = timezone.now()
+            receipt.save(update_fields=['is_read', 'read_at'])
+        remaining = self.get_queryset().filter(is_read=False).count()
+        return response.Response(
+            {
+                'id': str(receipt.id),
+                'is_read': receipt.is_read,
+                'read_at': receipt.read_at,
+                'unread_count': remaining,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    @decorators.action(detail=False, methods=['post'], url_path='mark-all-read')
+    def mark_all_read(self, request):
+        now = timezone.now()
+        updated = self.get_queryset().filter(is_read=False).update(is_read=True, read_at=now)
+        return response.Response(
+            {'marked_count': updated, 'unread_count': 0},
+            status=status.HTTP_200_OK,
+        )
+
+    @decorators.action(detail=False, methods=['post'], url_path='register-device')
+    def register_device(self, request):
+        token = (request.data.get('token') or '').strip()
+        platform = (request.data.get('platform') or 'android').lower()
+        if platform not in ('android', 'ios', 'web'):
+            platform = 'android'
+        if not token:
+            return response.Response(
+                {'detail': 'Push token is required.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        DevicePushToken.objects.update_or_create(
+            token=token,
+            defaults={
+                'user': request.user,
+                'platform': platform,
+                'is_active': True,
+            },
+        )
+        return response.Response({'registered': True}, status=status.HTTP_200_OK)
+
+    @decorators.action(detail=False, methods=['post'], url_path='unregister-device')
+    def unregister_device(self, request):
+        token = (request.data.get('token') or '').strip()
+        if token:
+            DevicePushToken.objects.filter(token=token, user=request.user).update(is_active=False)
+        return response.Response({'unregistered': True}, status=status.HTTP_200_OK)
 
 
 class DashboardSummaryView(views.APIView):

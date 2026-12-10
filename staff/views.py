@@ -8,6 +8,7 @@ from rest_framework.permissions import IsAuthenticated
 from users.permissions import IsOwner, IsManager, IsStaff
 from users.utils import generate_default_password
 from finance.audit_services import record_audit_log
+from finance.notification_services import build_field_diff
 from .models import StaffProfile, AttendanceRecord, AdvanceLoan, SalarySlip, SalaryPayment
 from .serializers import (
     StaffProfileSerializer, AttendanceRecordSerializer,
@@ -83,11 +84,36 @@ class StaffProfileViewSet(viewsets.ModelViewSet):
                 f"Added staff member {profile.name} ({profile.designation.name if profile.designation else role}) with login @{username}",
                 'StaffProfile',
                 profile.id,
+                details={
+                    'fields': {
+                        'Name': profile.name,
+                        'Phone': profile.phone,
+                        'Designation': profile.designation.name if profile.designation else role,
+                        'Hourly Rate': f"₹{profile.hourly_rate}/hr",
+                        'Join Date': str(profile.join_date),
+                        'Username': f"@{username}",
+                    }
+                },
             )
 
     def perform_update(self, serializer):
         with transaction.atomic():
+            old = serializer.instance
+            before = {
+                'Name': old.name,
+                'Phone': old.phone,
+                'Designation': old.designation.name if old.designation_id else '—',
+                'Hourly Rate': f"₹{old.hourly_rate}/hr",
+                'Active': 'Yes' if old.is_active else 'No',
+            }
             profile = serializer.save()
+            after = {
+                'Name': profile.name,
+                'Phone': profile.phone,
+                'Designation': profile.designation.name if profile.designation_id else '—',
+                'Hourly Rate': f"₹{profile.hourly_rate}/hr",
+                'Active': 'Yes' if profile.is_active else 'No',
+            }
             if profile.user:
                 user = profile.user
                 user.is_active = profile.is_active
@@ -102,14 +128,22 @@ class StaffProfileViewSet(viewsets.ModelViewSet):
                 f"Updated staff profile: {profile.name}",
                 'StaffProfile',
                 profile.id,
+                details=build_field_diff(before, after),
             )
 
     def perform_destroy(self, instance):
         with transaction.atomic():
+            sid, sname = instance.id, instance.name
             user = instance.user
             instance.delete()
             if user:
                 user.delete()
+            record_audit_log(
+                self.request.user,
+                f"Deleted staff profile: {sname}",
+                'StaffProfile',
+                sid,
+            )
 
 
 class AttendanceRecordViewSet(viewsets.ModelViewSet):
@@ -270,10 +304,22 @@ class AttendanceRecordViewSet(viewsets.ModelViewSet):
                         )
 
         if is_admin:
+            record_audit_log(
+                request.user,
+                f"Saved and approved attendance for {date_str} ({len(grid_records)} staff)",
+                'AttendanceRecord',
+                date_str,
+            )
             return response.Response(
                 {"detail": "Attendance saved and approved.", "approval_status": "APPROVED"},
                 status=status.HTTP_200_OK
             )
+        record_audit_log(
+            request.user,
+            f"Submitted attendance for {date_str} ({len(grid_records)} staff) awaiting approval",
+            'AttendanceRecord',
+            date_str,
+        )
         return response.Response(
             {"detail": "Attendance submitted for Admin approval.", "approval_status": "PENDING"},
             status=status.HTTP_200_OK
@@ -307,6 +353,14 @@ class AttendanceRecordViewSet(viewsets.ModelViewSet):
                 rec.reviewed_at = now
                 rec.save()
                 approved_count += 1
+
+        if approved_count > 0:
+            record_audit_log(
+                request.user,
+                f"Approved {approved_count} attendance record(s) for {date_str}",
+                'AttendanceRecord',
+                date_str,
+            )
 
         return response.Response(
             {"detail": f"Approved {approved_count} attendance record(s) for {date_str}.", "count": approved_count},
@@ -342,6 +396,14 @@ class AttendanceRecordViewSet(viewsets.ModelViewSet):
                 rec.reviewed_at = now
                 rec.save()
                 rejected_count += 1
+
+        if rejected_count > 0:
+            record_audit_log(
+                request.user,
+                f"Rejected {rejected_count} pending attendance request(s) for {date_str}",
+                'AttendanceRecord',
+                date_str,
+            )
 
         return response.Response(
             {"detail": f"Rejected {rejected_count} pending attendance request(s) for {date_str}.", "count": rejected_count},
@@ -393,6 +455,25 @@ class AdvanceLoanViewSet(viewsets.ModelViewSet):
                 'AdvanceLoan',
                 advance.id,
             )
+
+    def perform_update(self, serializer):
+        advance = serializer.save()
+        record_audit_log(
+            self.request.user,
+            f"Updated salary advance for {advance.staff.name} (₹{advance.amount})",
+            'AdvanceLoan',
+            advance.id,
+        )
+
+    def perform_destroy(self, instance):
+        aid, sname, amt = instance.id, instance.staff.name, instance.amount
+        instance.delete()
+        record_audit_log(
+            self.request.user,
+            f"Deleted salary advance for {sname} (₹{amt})",
+            'AdvanceLoan',
+            aid,
+        )
 
 
 class SalarySlipViewSet(viewsets.ModelViewSet):
@@ -514,6 +595,14 @@ class SalarySlipViewSet(viewsets.ModelViewSet):
                 )
                 generated_slips.append(slip)
                 
+        if generated_slips:
+            record_audit_log(
+                request.user,
+                f"Computed hourly salary sheet for {month_str} ({len(generated_slips)} staff)",
+                'SalarySlip',
+                month_str,
+            )
+
         serializer = SalarySlipSerializer(generated_slips, many=True)
         return response.Response(serializer.data, status=status.HTTP_200_OK)
 
@@ -623,6 +712,18 @@ class SalarySlipViewSet(viewsets.ModelViewSet):
                 f"Recorded salary payment for {salary_slip.staff.name} ({salary_slip.month}): ₹{pay_amount} via {payment_mode}",
                 'SalarySlip',
                 salary_slip.id,
+                details={
+                    'fields': {
+                        'Staff': salary_slip.staff.name,
+                        'Month': salary_slip.month,
+                        'Amount Paid Now': f"₹{pay_amount}",
+                        'Payment Mode': 'Bank Payout' if payment_mode == 'BANK_TRANSFER' else 'Cash',
+                        'Total Net': f"₹{salary_slip.net}",
+                        'Total Paid': f"₹{salary_slip.amount_paid}",
+                        'Remaining': f"₹{salary_slip.remaining_amount}",
+                        'Status': 'PAID' if salary_slip.is_paid else 'PARTIAL',
+                    }
+                },
             )
 
         salary_slip.refresh_from_db()

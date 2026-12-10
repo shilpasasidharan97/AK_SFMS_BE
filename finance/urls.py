@@ -4,6 +4,7 @@ from .views import (
     DailyBillingViewSet, PurchaseViewSet, ExpenseCategoryViewSet,
     ExpenseViewSet, CashLedgerViewSet, BalanceAdjustmentViewSet,
     DashboardSummaryView, AuditLogListView, ReportsSummaryView, ReportsExportView,
+    NotificationViewSet,
 )
 
 router = DefaultRouter()
@@ -13,6 +14,7 @@ router.register(r'categories', ExpenseCategoryViewSet, basename='category')
 router.register(r'expenses', ExpenseViewSet, basename='expense')
 router.register(r'ledger', CashLedgerViewSet, basename='ledger')
 router.register(r'adjustments', BalanceAdjustmentViewSet, basename='adjustment')
+router.register(r'notifications', NotificationViewSet, basename='notification')
 
 urlpatterns = [
     path('dashboard/summary/', DashboardSummaryView.as_view(), name='dashboard-summary'),

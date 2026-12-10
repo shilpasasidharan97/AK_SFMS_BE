@@ -3,7 +3,10 @@ from decimal import Decimal
 from django.conf import settings
 from django.utils import timezone
 from rest_framework import serializers
-from .models import DailyBilling, DailyBillingAuditLog, Purchase, ExpenseCategory, Expense, CashLedger, BalanceAdjustment, AuditLog
+from .models import (
+    DailyBilling, DailyBillingAuditLog, Purchase, ExpenseCategory, Expense,
+    CashLedger, BalanceAdjustment, AuditLog, Notification, NotificationReceipt,
+)
 from .billing_services import compute_billing_day_summary
 from users.serializers import UserSerializer
 
@@ -405,3 +408,39 @@ class BalanceAdjustmentSerializer(serializers.ModelSerializer):
         model = BalanceAdjustment
         fields = ['id', 'date', 'amount', 'reason', 'created_by', 'created_by_detail']
         read_only_fields = ['id', 'created_by']
+
+
+class NotificationReceiptSerializer(serializers.ModelSerializer):
+    notification_id = serializers.UUIDField(source='notification.id', read_only=True)
+    actor_id = serializers.UUIDField(source='notification.actor_id', read_only=True)
+    actor_name = serializers.CharField(source='notification.actor_name', read_only=True)
+    actor_role = serializers.CharField(source='notification.actor_role', read_only=True)
+    actor_designation = serializers.CharField(source='notification.actor_designation', read_only=True)
+    action_type = serializers.CharField(source='notification.action_type', read_only=True)
+    module = serializers.CharField(source='notification.module', read_only=True)
+    title = serializers.CharField(source='notification.title', read_only=True)
+    message = serializers.CharField(source='notification.message', read_only=True)
+    details = serializers.JSONField(source='notification.details', read_only=True)
+    object_id = serializers.CharField(source='notification.object_id', read_only=True)
+    created_at = serializers.DateTimeField(source='notification.created_at', read_only=True)
+
+    class Meta:
+        model = NotificationReceipt
+        fields = [
+            'id',
+            'notification_id',
+            'actor_id',
+            'actor_name',
+            'actor_role',
+            'actor_designation',
+            'action_type',
+            'module',
+            'title',
+            'message',
+            'details',
+            'object_id',
+            'created_at',
+            'is_read',
+            'read_at',
+        ]
+        read_only_fields = fields
