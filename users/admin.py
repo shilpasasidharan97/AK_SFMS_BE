@@ -1,5 +1,8 @@
 from django.contrib import admin
-from django.contrib.auth.admin import UserAdmin
+from django.contrib.auth.admin import UserAdmin as BaseUserAdmin, GroupAdmin as BaseGroupAdmin
+from django.contrib.auth.models import Group
+from unfold.admin import ModelAdmin
+from unfold.forms import AdminPasswordChangeForm
 from .models import CustomUser, OwnerUser, StaffUser
 from .forms import (
     CustomUserCreationForm,
@@ -9,30 +12,36 @@ from .forms import (
 )
 
 
-class CustomUserAdmin(UserAdmin):
+class CustomUserAdmin(BaseUserAdmin, ModelAdmin):
     model = CustomUser
     add_form = CustomUserCreationForm
     form = CustomUserChangeForm
+    change_password_form = AdminPasswordChangeForm
+    compressed_fields = True
+    warn_unsaved_form = True
     list_display = ('username', 'name', 'role', 'designation', 'email', 'is_active', 'is_staff', 'is_superuser')
     list_filter = ('role', 'designation', 'is_active', 'is_staff', 'is_superuser')
 
-    fieldsets = UserAdmin.fieldsets + (
+    fieldsets = BaseUserAdmin.fieldsets + (
         ('Shop Role & Designation', {'fields': ('name', 'role', 'designation', 'is_first_login')}),
     )
-    add_fieldsets = UserAdmin.add_fieldsets + (
+    add_fieldsets = BaseUserAdmin.add_fieldsets + (
         ('Shop Role & Designation', {'fields': ('email', 'name', 'role', 'designation', 'is_first_login')}),
     )
     search_fields = ('email', 'username', 'name', 'designation__name')
     ordering = ('username',)
 
 
-class OwnerUserAdmin(UserAdmin):
+class OwnerUserAdmin(BaseUserAdmin, ModelAdmin):
     """
     Super Admin view specifically for registering and managing Shop Owners.
     """
     model = OwnerUser
     add_form = OwnerUserCreationForm
     form = CustomUserChangeForm
+    change_password_form = AdminPasswordChangeForm
+    compressed_fields = True
+    warn_unsaved_form = True
     list_display = ('username', 'name', 'is_active', 'is_superuser', 'last_login')
     list_filter = ('is_active', 'is_superuser')
     fieldsets = (
@@ -68,19 +77,22 @@ class OwnerUserAdmin(UserAdmin):
             )
 
 
-class StaffUserAdmin(UserAdmin):
+class StaffUserAdmin(BaseUserAdmin, ModelAdmin):
     """
     Super Admin view displaying all non-Owner staff accounts and their designations.
     """
     model = StaffUser
     add_form = StaffUserCreationForm
     form = CustomUserChangeForm
+    change_password_form = AdminPasswordChangeForm
+    compressed_fields = True
+    warn_unsaved_form = True
     list_display = ('username', 'name', 'get_designation', 'role', 'get_phone', 'is_active', 'last_login')
     list_filter = ('designation', 'role', 'is_active')
-    fieldsets = UserAdmin.fieldsets + (
+    fieldsets = BaseUserAdmin.fieldsets + (
         ('Staff Role & Designation', {'fields': ('name', 'designation', 'role', 'is_first_login')}),
     )
-    add_fieldsets = UserAdmin.add_fieldsets + (
+    add_fieldsets = BaseUserAdmin.add_fieldsets + (
         ('Staff Role & Designation', {'fields': ('email', 'name', 'designation', 'is_first_login')}),
     )
     search_fields = ('username', 'name', 'email', 'designation__name', 'staff_profile__phone')
@@ -107,6 +119,14 @@ class StaffUserAdmin(UserAdmin):
         if obj.designation_id and obj.role != 'OWNER':
             obj.role = obj.designation.default_role
         super().save_model(request, obj, form, change)
+
+
+admin.site.unregister(Group)
+
+
+@admin.register(Group)
+class GroupAdmin(BaseGroupAdmin, ModelAdmin):
+    pass
 
 
 admin.site.register(CustomUser, CustomUserAdmin)

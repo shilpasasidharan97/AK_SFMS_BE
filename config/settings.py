@@ -4,6 +4,8 @@ Django settings for config project.
 
 import os
 from pathlib import Path
+from django.templatetags.static import static
+from django.urls import reverse_lazy
 import dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -27,6 +29,8 @@ ALLOWED_HOSTS = [
 # Application definition
 
 INSTALLED_APPS = [
+    'unfold',
+    'unfold.contrib.filters',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -138,10 +142,242 @@ MEDIA_URL = os.getenv('MEDIA_URL', '/media/')
 MEDIA_ROOT = os.getenv('MEDIA_ROOT', os.path.join(BASE_DIR, 'media'))
 MAX_RECEIPT_UPLOAD_MB = int(os.getenv('MAX_RECEIPT_UPLOAD_MB', '5'))
 
-# Django Admin Branding
+# Django Admin Branding (Unfold Theme)
 ADMIN_SITE_HEADER = os.getenv('ADMIN_SITE_HEADER', 'AK Super Admin')
 ADMIN_SITE_TITLE = os.getenv('ADMIN_SITE_TITLE', 'AK Admin')
 ADMIN_INDEX_TITLE = os.getenv('ADMIN_INDEX_TITLE', 'AK Administration')
+FRONTEND_APP_URL = os.getenv('FRONTEND_APP_URL', 'http://localhost:5173')
+
+UNFOLD = {
+    'SITE_TITLE': ADMIN_SITE_TITLE,
+    'SITE_HEADER': ADMIN_SITE_HEADER,
+    'SITE_SUBHEADER': 'Expense Management',
+    'SITE_URL': FRONTEND_APP_URL,
+    'SITE_ICON': lambda request: static('admin/img/ak-logo.png'),
+    'SITE_FAVICONS': [
+        {
+            'rel': 'icon',
+            'sizes': '192x192',
+            'type': 'image/png',
+            'href': lambda request: static('admin/img/ak-logo.png'),
+        },
+    ],
+    'SHOW_HISTORY': True,
+    'SHOW_VIEW_ON_SITE': True,
+    'SHOW_BACK_BUTTON': True,
+    'COLORS': {
+        'base': {
+            '50': '#f8fafc',
+            '100': '#f1f5f9',
+            '200': '#e2e8f0',
+            '300': '#cbd5e1',
+            '400': '#94a3b8',
+            '500': '#64748b',
+            '600': '#475569',
+            '700': '#334155',
+            '800': '#1e293b',
+            '900': '#111827',
+            '950': '#0b0f19',
+        },
+        'primary': {
+            '50': '#f0fdf4',
+            '100': '#dcfce7',
+            '200': '#bbf7d0',
+            '300': '#86efac',
+            '400': '#4ade80',
+            '500': '#22c55e',
+            '600': '#16a34a',
+            '700': '#15803d',
+            '800': '#166534',
+            '900': '#14532d',
+            '950': '#052e16',
+        },
+        'font': {
+            'subtle-light': 'var(--color-base-500)',
+            'subtle-dark': 'var(--color-base-400)',
+            'default-light': 'var(--color-base-600)',
+            'default-dark': 'var(--color-base-300)',
+            'important-light': 'var(--color-base-900)',
+            'important-dark': 'var(--color-base-100)',
+        },
+    },
+    'SIDEBAR': {
+        'show_search': True,
+        'show_all_applications': False,
+        'navigation': [
+            {
+                'title': 'Overview',
+                'separator': False,
+                'items': [
+                    {
+                        'title': 'Dashboard',
+                        'icon': 'dashboard',
+                        'link': reverse_lazy('admin:index'),
+                    },
+                ],
+            },
+            {
+                'title': 'Shop Accounts',
+                'separator': True,
+                'items': [
+                    {
+                        'title': 'Shop Owners',
+                        'icon': 'admin_panel_settings',
+                        'link': reverse_lazy('admin:users_owneruser_changelist'),
+                    },
+                    {
+                        'title': 'Staff Accounts',
+                        'icon': 'badge',
+                        'link': reverse_lazy('admin:users_staffuser_changelist'),
+                    },
+                    {
+                        'title': 'All Users',
+                        'icon': 'group',
+                        'link': reverse_lazy('admin:users_customuser_changelist'),
+                    },
+                ],
+            },
+            {
+                'title': 'System Defaults & Config',
+                'separator': True,
+                'items': [
+                    {
+                        'title': 'Staff Designations',
+                        'icon': 'work',
+                        'link': reverse_lazy('admin:defaults_designation_changelist'),
+                    },
+                    {
+                        'title': 'Expense Categories',
+                        'icon': 'category',
+                        'link': reverse_lazy('admin:defaults_defaultexpensecategory_changelist'),
+                    },
+                    {
+                        'title': 'Vendor Types',
+                        'icon': 'local_shipping',
+                        'link': reverse_lazy('admin:defaults_vendortype_changelist'),
+                    },
+                ],
+            },
+            {
+                'title': 'Finance & Billing',
+                'separator': True,
+                'collapsible': True,
+                'items': [
+                    {
+                        'title': 'Daily Billing',
+                        'icon': 'receipt_long',
+                        'link': reverse_lazy('admin:finance_dailybilling_changelist'),
+                    },
+                    {
+                        'title': 'Billing Audit Logs',
+                        'icon': 'history',
+                        'link': reverse_lazy('admin:finance_dailybillingauditlog_changelist'),
+                    },
+                    {
+                        'title': 'Purchases',
+                        'icon': 'shopping_bag',
+                        'link': reverse_lazy('admin:finance_purchase_changelist'),
+                    },
+                    {
+                        'title': 'Expenses',
+                        'icon': 'account_balance_wallet',
+                        'link': reverse_lazy('admin:finance_expense_changelist'),
+                    },
+                    {
+                        'title': 'Cash Flow Ledger',
+                        'icon': 'trending_up',
+                        'link': reverse_lazy('admin:finance_cashledger_changelist'),
+                    },
+                    {
+                        'title': 'Balance Adjustments',
+                        'icon': 'tune',
+                        'link': reverse_lazy('admin:finance_balanceadjustment_changelist'),
+                    },
+                    {
+                        'title': 'Activity Audit Logs',
+                        'icon': 'fact_check',
+                        'link': reverse_lazy('admin:finance_auditlog_changelist'),
+                    },
+                ],
+            },
+            {
+                'title': 'Customers & Vendors',
+                'separator': True,
+                'collapsible': True,
+                'items': [
+                    {
+                        'title': 'Customers',
+                        'icon': 'person',
+                        'link': reverse_lazy('admin:parties_customer_changelist'),
+                    },
+                    {
+                        'title': 'Customer Sales',
+                        'icon': 'point_of_sale',
+                        'link': reverse_lazy('admin:parties_customersale_changelist'),
+                    },
+                    {
+                        'title': 'Customer Payments',
+                        'icon': 'payments',
+                        'link': reverse_lazy('admin:parties_customerpayment_changelist'),
+                    },
+                    {
+                        'title': 'Vendors',
+                        'icon': 'storefront',
+                        'link': reverse_lazy('admin:parties_vendor_changelist'),
+                    },
+                    {
+                        'title': 'Vendor Payments',
+                        'icon': 'currency_rupee',
+                        'link': reverse_lazy('admin:parties_vendorpayment_changelist'),
+                    },
+                ],
+            },
+            {
+                'title': 'Staff & Payroll',
+                'separator': True,
+                'collapsible': True,
+                'items': [
+                    {
+                        'title': 'Staff Profiles',
+                        'icon': 'groups',
+                        'link': reverse_lazy('admin:staff_staffprofile_changelist'),
+                    },
+                    {
+                        'title': 'Attendance Records',
+                        'icon': 'event_available',
+                        'link': reverse_lazy('admin:staff_attendancerecord_changelist'),
+                    },
+                    {
+                        'title': 'Advance Loans',
+                        'icon': 'request_quote',
+                        'link': reverse_lazy('admin:staff_advanceloan_changelist'),
+                    },
+                    {
+                        'title': 'Salary Slips',
+                        'icon': 'description',
+                        'link': reverse_lazy('admin:staff_salaryslip_changelist'),
+                    },
+                    {
+                        'title': 'Salary Payments',
+                        'icon': 'paid',
+                        'link': reverse_lazy('admin:staff_salarypayment_changelist'),
+                    },
+                ],
+            },
+            {
+                'title': 'Notes & Alerts',
+                'separator': True,
+                'items': [
+                    {
+                        'title': 'Notice Notes',
+                        'icon': 'sticky_note_2',
+                        'link': reverse_lazy('admin:notes_noticenote_changelist'),
+                    },
+                ],
+            },
+        ],
+    },
+}
 
 # Default primary key field type
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'

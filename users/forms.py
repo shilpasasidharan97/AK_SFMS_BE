@@ -1,11 +1,14 @@
 from django import forms
-from django.contrib.auth.forms import AdminUserCreationForm, UserChangeForm
+from unfold.forms import (
+    UserCreationForm as UnfoldUserCreationForm,
+    UserChangeForm as UnfoldUserChangeForm,
+)
 from .models import CustomUser
 from .utils import generate_default_password
 
 
-class CustomUserCreationForm(AdminUserCreationForm):
-    class Meta(AdminUserCreationForm.Meta):
+class CustomUserCreationForm(UnfoldUserCreationForm):
+    class Meta(UnfoldUserCreationForm.Meta):
         model = CustomUser
         fields = ('username', 'email', 'name', 'role', 'designation', 'is_first_login')
 
@@ -42,8 +45,8 @@ class OwnerUserCreationForm(forms.ModelForm):
         return user
 
 
-class StaffUserCreationForm(AdminUserCreationForm):
-    class Meta(AdminUserCreationForm.Meta):
+class StaffUserCreationForm(UnfoldUserCreationForm):
+    class Meta(UnfoldUserCreationForm.Meta):
         model = CustomUser
         fields = ('username', 'email', 'name', 'designation', 'is_first_login')
 
@@ -58,8 +61,8 @@ class StaffUserCreationForm(AdminUserCreationForm):
         return user
 
 
-class CustomUserChangeForm(UserChangeForm):
-    class Meta(UserChangeForm.Meta):
+class CustomUserChangeForm(UnfoldUserChangeForm):
+    class Meta(UnfoldUserChangeForm.Meta):
         model = CustomUser
         fields = '__all__'
 

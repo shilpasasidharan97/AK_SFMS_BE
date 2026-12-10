@@ -1,5 +1,6 @@
 from django.contrib import admin
 from datetime import datetime
+from unfold.admin import ModelAdmin
 from .models import DailyBilling, DailyBillingAuditLog, Purchase, ExpenseCategory, Expense, CashLedger, BalanceAdjustment, AuditLog
 
 def parse_localized_date(date_str):
@@ -60,20 +61,23 @@ class DatePrimaryKeyAdminMixin:
         return super().response_action(request, queryset)
 
 @admin.register(DailyBilling)
-class DailyBillingAdmin(DatePrimaryKeyAdminMixin, admin.ModelAdmin):
+class DailyBillingAdmin(DatePrimaryKeyAdminMixin, ModelAdmin):
+    compressed_fields = True
     list_display = ('date', 'opening_balance', 'total_bills', 'grand_total', 'gpay_amount', 'credit_amount', 'cash_amount', 'due_collection', 'expenses_total', 'after_12am_cash_sale', 'created_by')
     list_filter = ('date',)
     search_fields = ('note',)
 
 
 @admin.register(DailyBillingAuditLog)
-class DailyBillingAuditLogAdmin(admin.ModelAdmin):
+class DailyBillingAuditLogAdmin(ModelAdmin):
+    compressed_fields = True
     list_display = ('billing_date', 'action', 'changed_by', 'timestamp')
     list_filter = ('action', 'billing_date')
     readonly_fields = ('id', 'billing_date', 'action', 'changed_by', 'timestamp', 'changes', 'reason')
 
 @admin.register(Purchase)
-class PurchaseAdmin(admin.ModelAdmin):
+class PurchaseAdmin(ModelAdmin):
+    compressed_fields = True
     list_display = ('date', 'type', 'vendor', 'supplier_name', 'purchased_from', 'amount', 'amount_paid', 'payment_mode', 'add_to_expense', 'created_by')
     list_filter = ('date', 'type', 'payment_mode', 'add_to_expense', 'vendor')
     search_fields = ('vendor__name', 'supplier_name', 'purchased_from', 'description')
@@ -81,26 +85,30 @@ class PurchaseAdmin(admin.ModelAdmin):
 # ExpenseCategory is registered under 'System Defaults & Config' (defaults.admin.DefaultExpenseCategoryAdmin)
 
 @admin.register(Expense)
-class ExpenseAdmin(admin.ModelAdmin):
+class ExpenseAdmin(ModelAdmin):
+    compressed_fields = True
     list_display = ('date', 'category', 'paid_to', 'amount', 'created_by')
     list_filter = ('date', 'category')
     search_fields = ('paid_to', 'description')
 
 @admin.register(CashLedger)
-class CashLedgerAdmin(DatePrimaryKeyAdminMixin, admin.ModelAdmin):
+class CashLedgerAdmin(DatePrimaryKeyAdminMixin, ModelAdmin):
+    compressed_fields = True
     list_display = ('date', 'opening_balance', 'billing_total', 'customer_receipts_total', 'purchase_total', 'expense_total', 'salary_total', 'adjustments_total', 'closing_balance')
     list_filter = ('date',)
     readonly_fields = ('date', 'opening_balance', 'billing_total', 'customer_receipts_total', 'purchase_total', 'expense_total', 'salary_total', 'adjustments_total', 'closing_balance')
 
 @admin.register(BalanceAdjustment)
-class BalanceAdjustmentAdmin(admin.ModelAdmin):
+class BalanceAdjustmentAdmin(ModelAdmin):
+    compressed_fields = True
     list_display = ('date', 'amount', 'reason', 'created_by')
     list_filter = ('date',)
     search_fields = ('reason',)
 
 
 @admin.register(AuditLog)
-class AuditLogAdmin(admin.ModelAdmin):
+class AuditLogAdmin(ModelAdmin):
+    compressed_fields = True
     list_display = ('timestamp', 'user_name', 'user_role', 'model_name', 'object_id', 'action')
     list_filter = ('model_name', 'user_role')
     search_fields = ('user_name', 'action', 'model_name', 'object_id')
